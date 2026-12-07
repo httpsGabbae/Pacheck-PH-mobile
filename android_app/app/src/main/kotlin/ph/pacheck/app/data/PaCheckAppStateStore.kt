@@ -1,8 +1,11 @@
 package ph.pacheck.app.data
 
+import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Application
+import android.content.pm.PackageManager
 import android.location.Location
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.google.android.gms.location.LocationServices
@@ -32,6 +35,22 @@ data class CameraRecordingTarget(
   val recordingSessionToken: String,
 )
 
+data class PendingRetryClipUpload(
+  val target: CameraRecordingTarget,
+  val orientationDeltaDegrees: Int,
+  val scoutQuickVerdict: String,
+  val blurredMp4File: File,
+  val lastErrorMessage: String,
+)
+
+data class RejectedPinAppealContext(
+  val latitude: Double,
+  val longitude: Double,
+  val locationLabel: String,
+  val classificationKind: String,
+  val reasonMessage: String,
+)
+
 data class PaCheckUiState(
   val isBootstrapping: Boolean = true,
   val isAuthenticated: Boolean = false,
@@ -43,6 +62,8 @@ data class PaCheckUiState(
   val isDarkTheme: Boolean = false,
   val isTaglishLanguage: Boolean = false,
   val isSatelliteMap: Boolean = false,
+  val showHeatZonesLayer: Boolean = true,
+  val showRestrictedZonesLayer: Boolean = true,
   val hasAcceptedLocationDisclosure: Boolean = false,
   val hasAcceptedCommunityGuidelines: Boolean = false,
 
@@ -50,25 +71,37 @@ data class PaCheckUiState(
   val otpResendCooldownSeconds: Int = 0,
 
   val currentUser: UserAccountSnapshot? = null,
+  val scoutReputation: ScoutReputationSummary? = null,
   val safetyStatus: SafetyStatusSnapshot = SafetyStatusSnapshot(),
   val pointsOfInterest: List<ApprovedPointOfInterest> = emptyList(),
   val restrictedZones: List<RestrictedZoneBox> = emptyList(),
   val activeScoutHeatZones: List<ActiveScoutHeatZoneCell> = emptyList(),
   val requesterRequests: List<RequesterCheckRecord> = emptyList(),
   val scoutAssignments: List<ScoutAssignmentRecord> = emptyList(),
+  val prepaidLoadCatalog: List<PrepaidLoadCatalogItem> = emptyList(),
   val availableEgcCatalog: List<AvailableVoucherCatalogItem> = emptyList(),
   val rewardRedemptions: List<RewardRedemptionRecord> = emptyList(),
   val accountLedgerEntries: List<AccountLedgerEntry> = emptyList(),
   val blockedContributors: List<BlockedContributorRecord> = emptyList(),
+  val savedLocations: List<SavedUserLocation> = emptyList(),
 
   val selectedSpot: SelectedSpotSummary? = null,
+  val selectedSpotWeather: WeatherContextResponse? = null,
+  val nearbyAlternativeSpots: List<NearbyAlternativeSpot> = emptyList(),
+  val lastRejectedPinForAppeal: RejectedPinAppealContext? = null,
   val mapSearchQuery: String = "",
   val cameraFlyToTarget: Pair<Double, Double>? = null,
   val activeDirectionsRoute: DirectionsRouteResponse? = null,
 
+  val communityUpdates: List<CommunityStreetUpdateRecord> = emptyList(),
+  val communityFeedDisclaimer: String = "",
+  val streetComparison: StreetComparisonPayload? = null,
+  val streetTrends: List<StreetConditionTrend> = emptyList(),
+
   val isScoutOnDuty: Boolean = false,
   val latestGpsSnapshot: GpsLocationFix? = null,
   val nearbyOpenRequests: List<NearbyOpenReconRequest> = emptyList(),
+  val pendingRetryUpload: PendingRetryClipUpload? = null,
 
   val activeCameraTarget: CameraRecordingTarget? = null,
   val activeClipReviewRequest: RequesterCheckRecord? = null,
@@ -87,9 +120,61 @@ class PaCheckAppStateStore(application: Application) : AndroidViewModel(applicat
 
   private var foregroundRadarPollingJob: Job? = null
   private var otpCooldownTimerJob: Job? = null
+  private var weatherFetchJob: Job? = null
 
   init {
+    apiClient.onSessionExpired = {
+      handleSessionExpiredFromApi()
+    }
     bootstrapSavedMobileSession()
+  }
+
+  private fun deleteCachedRecordingFiles() {
+    val pendingFile = mutableUiState.value.pendingRetryUpload?.blurredMp4File
+    if (pendingFile != null && pendingFile.exists()) {
+      runCatching { pendingFile.delete() }
+    }
+    val cacheDir = getApplication<Application>().cacheDir
+    cacheDir.listFiles()?.forEach { file ->
+      if (file.isFile && (file.name.startsWith("raw_silent_") || file.name.startsWith("pacheck_blurred_")) && file.name.endsWith(".mp4")) {
+        runCatching { file.delete() }
+      }
+    }
+  }
+
+  private fun clearLocalSessionStateAndFiles(
+    statusMessage: String? = null,
+    errorMessage: String? = null,
+  ) {
+    stopScoutDutyLoop()
+    weatherFetchJob?.cancel()
+    weatherFetchJob = null
+    otpCooldownTimerJob?.cancel()
+    otpCooldownTimerJob = null
+    deleteCachedRecordingFiles()
+    mutableUiState.update { current ->
+      PaCheckUiState(
+        isBootstrapping = false,
+        isAuthenticated = false,
+        isBusy = false,
+        statusBannerMessage = statusMessage,
+        errorBannerMessage = errorMessage,
+        activeTab = MainNavTab.CHECK,
+        isDarkTheme = current.isDarkTheme,
+        isTaglishLanguage = current.isTaglishLanguage,
+        isSatelliteMap = current.isSatelliteMap,
+        showHeatZonesLayer = current.showHeatZonesLayer,
+        showRestrictedZonesLayer = current.showRestrictedZonesLayer,
+        hasAcceptedLocationDisclosure = current.hasAcceptedLocationDisclosure,
+        hasAcceptedCommunityGuidelines = current.hasAcceptedCommunityGuidelines,
+      )
+    }
+  }
+
+  private fun handleSessionExpiredFromApi() {
+    clearLocalSessionStateAndFiles(
+      errorMessage = "Your session expired. Please sign in again.",
+    )
   }
 
   private fun bootstrapSavedMobileSession() {
@@ -126,6 +211,10 @@ class PaCheckAppStateStore(application: Application) : AndroidViewModel(applicat
     mutableUiState.update { it.copy(cameraFlyToTarget = latitude to longitude) }
   }
 
+  fun consumeCameraFlyToTarget() {
+    mutableUiState.update { it.copy(cameraFlyToTarget = null) }
+  }
+
   fun toggleDarkTheme(enabled: Boolean) {
     mutableUiState.update { it.copy(isDarkTheme = enabled) }
     persistPreferences()
@@ -139,6 +228,14 @@ class PaCheckAppStateStore(application: Application) : AndroidViewModel(applicat
   fun toggleSatelliteMap(enabled: Boolean) {
     mutableUiState.update { it.copy(isSatelliteMap = enabled) }
     persistPreferences()
+  }
+
+  fun toggleHeatZonesLayer(enabled: Boolean) {
+    mutableUiState.update { it.copy(showHeatZonesLayer = enabled) }
+  }
+
+  fun toggleRestrictedZonesLayer(enabled: Boolean) {
+    mutableUiState.update { it.copy(showRestrictedZonesLayer = enabled) }
   }
 
   fun acceptForegroundLocationDisclosure() {
@@ -170,7 +267,7 @@ class PaCheckAppStateStore(application: Application) : AndroidViewModel(applicat
     viewModelScope.launch {
       mutableUiState.update { it.copy(isBusy = true, errorBannerMessage = null, statusBannerMessage = null) }
       try {
-        val integrityToken = playIntegrityProvider.requestIntegrityTokenOrEmpty()
+        val integrityToken = playIntegrityProvider.requestIntegrityTokenOrEmpty(normalizedMobile)
         val challenge = apiClient.requestSmsOtp(normalizedMobile, integrityToken)
         mutableUiState.update {
           it.copy(
@@ -287,15 +384,14 @@ class PaCheckAppStateStore(application: Application) : AndroidViewModel(applicat
       try {
         val account = apiClient.fetchAccountAndActivity()
         if (!account.authenticated || account.user == null) {
-          stopScoutDutyLoop()
           apiClient.clearInMemoryTokens()
           sessionStorage.clearAuthTokens()
-          mutableUiState.update {
-            it.copy(isBootstrapping = false, isAuthenticated = false, currentUser = null)
-          }
+          clearLocalSessionStateAndFiles()
           return@launch
         }
         val mapData = apiClient.fetchPointsOfInterestAndZones()
+        val communityData = runCatching { apiClient.fetchCommunityStreetUpdates() }.getOrNull()
+        val trendsData = runCatching { apiClient.fetchStreetCoverageAndTrends() }.getOrNull()
         val blockedIds = account.blockedContributors.map { it.blockedUserId }.toSet()
         val filteredRequesterClips = account.requesterRequests.filter { clip ->
           clip.claimedByScoutId == null || clip.claimedByScoutId !in blockedIds
@@ -306,24 +402,39 @@ class PaCheckAppStateStore(application: Application) : AndroidViewModel(applicat
             isBootstrapping = false,
             isAuthenticated = true,
             currentUser = account.user,
+            scoutReputation = account.scoutReputation,
             safetyStatus = account.safetyStatus,
+            prepaidLoadCatalog = account.prepaidLoadCatalog,
             availableEgcCatalog = account.availableEgcCatalog,
             requesterRequests = filteredRequesterClips,
             scoutAssignments = account.scoutAssignments,
             rewardRedemptions = account.rewardRedemptions,
             accountLedgerEntries = account.accountLedgerEntries,
             blockedContributors = account.blockedContributors,
+            savedLocations = account.savedLocations,
             pointsOfInterest = mapData.pointsOfInterest,
             restrictedZones = mapData.restrictedZones,
             activeScoutHeatZones = mapData.activeScoutHeatZones,
+            communityUpdates = communityData?.communityUpdates ?: it.communityUpdates,
+            communityFeedDisclaimer = communityData?.feedDisclaimer ?: it.communityFeedDisclaimer,
+            streetTrends = trendsData?.streetConditionTrends ?: it.streetTrends,
           )
         }
       } catch (error: Exception) {
-        mutableUiState.update {
-          it.copy(
-            isBootstrapping = false,
-            errorBannerMessage = if (isInitialBootstrap) null else error.message,
-          )
+        val isAuthRejected = error is BackendApiException && (error.httpStatusCode == 401 || error.httpStatusCode == 403)
+        if (isAuthRejected) {
+          apiClient.clearInMemoryTokens()
+          sessionStorage.clearAuthTokens()
+          clearLocalSessionStateAndFiles(errorMessage = error.message)
+        } else {
+          // Preserve signed-in state during transient offline/5xx startup failures so mobile users can retry.
+          mutableUiState.update {
+            it.copy(
+              isBootstrapping = false,
+              isAuthenticated = if (isInitialBootstrap) true else it.isAuthenticated,
+              errorBannerMessage = error.message ?: "Offline or server unavailable. Tap refresh to retry.",
+            )
+          }
         }
       }
     }
@@ -344,20 +455,66 @@ class PaCheckAppStateStore(application: Application) : AndroidViewModel(applicat
           latestSighting = spot.latestSighting,
           isCustomPin = false,
         ),
+        selectedSpotWeather = null,
+        nearbyAlternativeSpots = emptyList(),
+        lastRejectedPinForAppeal = null,
         cameraFlyToTarget = spot.latitude to spot.longitude,
         activeDirectionsRoute = null,
         errorBannerMessage = null,
       )
     }
+    fetchWeatherForSpotCoordinates(spot.latitude, spot.longitude)
+  }
+
+  fun selectSavedLocation(saved: SavedUserLocation) {
+    val matchedPoi = saved.pointOfInterestId?.let { id ->
+      mutableUiState.value.pointsOfInterest.firstOrNull { it.pointOfInterestId == id }
+    }
+    if (matchedPoi != null) {
+      selectApprovedSpot(matchedPoi)
+    } else {
+      mutableUiState.update { it.copy(cameraFlyToTarget = saved.latitude to saved.longitude) }
+      validateMapTapPin(saved.latitude, saved.longitude)
+    }
   }
 
   fun clearSelectedSpot() {
-    mutableUiState.update { it.copy(selectedSpot = null, activeDirectionsRoute = null) }
+    mutableUiState.update {
+      it.copy(
+        selectedSpot = null,
+        selectedSpotWeather = null,
+        nearbyAlternativeSpots = emptyList(),
+        activeDirectionsRoute = null,
+      )
+    }
+  }
+
+  private fun fetchWeatherForSpotCoordinates(latitude: Double, longitude: Double) {
+    weatherFetchJob?.cancel()
+    weatherFetchJob = viewModelScope.launch {
+      val weather = runCatching { apiClient.fetchLocationWeatherContext(latitude, longitude) }.getOrNull()
+      if (weather != null) {
+        mutableUiState.update { current ->
+          if (current.selectedSpot?.latitude == latitude && current.selectedSpot.longitude == longitude) {
+            current.copy(selectedSpotWeather = weather)
+          } else {
+            current
+          }
+        }
+      }
+    }
   }
 
   fun validateMapTapPin(latitude: Double, longitude: Double) {
     viewModelScope.launch {
-      mutableUiState.update { it.copy(isBusy = true, errorBannerMessage = null, statusBannerMessage = null) }
+      mutableUiState.update {
+        it.copy(
+          isBusy = true,
+          errorBannerMessage = null,
+          statusBannerMessage = null,
+          lastRejectedPinForAppeal = null,
+        )
+      }
       try {
         val validation = apiClient.validateCustomPinnedLocation(latitude, longitude)
         if (validation.allowed) {
@@ -373,19 +530,242 @@ class PaCheckAppStateStore(application: Application) : AndroidViewModel(applicat
                 longitude = validation.longitude,
                 isCustomPin = true,
               ),
+              selectedSpotWeather = null,
+              nearbyAlternativeSpots = validation.nearbyAlternativeSpots,
               activeDirectionsRoute = null,
               statusBannerMessage = "Public spot ready: ${validation.locationName}",
             )
           }
+          fetchWeatherForSpotCoordinates(validation.latitude, validation.longitude)
         } else {
           val refreshedZones = runCatching { apiClient.fetchPointsOfInterestAndZones().restrictedZones }.getOrNull()
+          val rejectionMessage = validation.error ?: "That area cannot be pinned. Choose a public street instead."
+          val appealContext = if (!validation.restrictedZoneKind.isNullOrBlank()) {
+            RejectedPinAppealContext(
+              latitude = latitude,
+              longitude = longitude,
+              locationLabel = validation.restrictedZoneLabel ?: "Tapped location",
+              classificationKind = validation.restrictedZoneKind,
+              reasonMessage = rejectionMessage,
+            )
+          } else {
+            null
+          }
           mutableUiState.update {
             it.copy(
               isBusy = false,
               restrictedZones = refreshedZones ?: it.restrictedZones,
-              errorBannerMessage = validation.error ?: "That area cannot be pinned. Choose a public street instead.",
+              lastRejectedPinForAppeal = appealContext,
+              errorBannerMessage = rejectionMessage,
             )
           }
+        }
+      } catch (error: Exception) {
+        mutableUiState.update { it.copy(isBusy = false, errorBannerMessage = error.message) }
+      }
+    }
+  }
+
+  fun clearRejectedPinAppealContext() {
+    mutableUiState.update { it.copy(lastRejectedPinForAppeal = null) }
+  }
+
+  fun submitRestrictedAreaAppeal(contextInfo: RejectedPinAppealContext, explanation: String) {
+    viewModelScope.launch {
+      mutableUiState.update { it.copy(isBusy = true, errorBannerMessage = null) }
+      try {
+        val response = apiClient.submitRestrictedAreaAppeal(
+          latitude = contextInfo.latitude,
+          longitude = contextInfo.longitude,
+          locationLabel = contextInfo.locationLabel,
+          currentClassification = contextInfo.classificationKind,
+          explanation = explanation,
+        )
+        mutableUiState.update {
+          it.copy(
+            isBusy = false,
+            lastRejectedPinForAppeal = null,
+            statusBannerMessage = response.message ?: "Appeal submitted for human admin verification.",
+          )
+        }
+      } catch (error: Exception) {
+        mutableUiState.update { it.copy(isBusy = false, errorBannerMessage = error.message) }
+      }
+    }
+  }
+
+  fun saveSelectedSpotAsFavorite() {
+    val spot = mutableUiState.value.selectedSpot ?: return
+    viewModelScope.launch {
+      mutableUiState.update { it.copy(isBusy = true, errorBannerMessage = null) }
+      try {
+        val result = apiClient.saveFavoriteLocation(
+          label = spot.locationName,
+          districtLabel = spot.districtLabel,
+          latitude = spot.latitude,
+          longitude = spot.longitude,
+          pointOfInterestId = spot.pointOfInterestId,
+        )
+        mutableUiState.update {
+          it.copy(
+            isBusy = false,
+            savedLocations = result.savedLocations,
+            statusBannerMessage = result.message ?: "Location saved.",
+          )
+        }
+      } catch (error: Exception) {
+        mutableUiState.update { it.copy(isBusy = false, errorBannerMessage = error.message) }
+      }
+    }
+  }
+
+  fun deleteSavedLocation(savedLocationId: Int) {
+    viewModelScope.launch {
+      try {
+        val result = apiClient.deleteFavoriteLocation(savedLocationId)
+        mutableUiState.update {
+          it.copy(savedLocations = result.savedLocations, statusBannerMessage = result.message ?: "Saved location removed.")
+        }
+      } catch (error: Exception) {
+        mutableUiState.update { it.copy(errorBannerMessage = error.message) }
+      }
+    }
+  }
+
+  fun cancelOpenCheckRequest(reconRequestId: Int) {
+    viewModelScope.launch {
+      mutableUiState.update { it.copy(isBusy = true, errorBannerMessage = null) }
+      try {
+        val res = apiClient.cancelOpenReconRequest(reconRequestId)
+        mutableUiState.update { it.copy(isBusy = false, statusBannerMessage = res.message ?: "Request cancelled and pass refunded.") }
+        refreshWorkspaceData()
+      } catch (error: Exception) {
+        mutableUiState.update { it.copy(isBusy = false, errorBannerMessage = error.message) }
+      }
+    }
+  }
+
+  fun requestSecondViewingAngle(originalRequest: RequesterCheckRecord) {
+    viewModelScope.launch {
+      mutableUiState.update { it.copy(isBusy = true, errorBannerMessage = null) }
+      try {
+        apiClient.createLiveCheckRequest(
+          pointOfInterestId = originalRequest.pointOfInterestId,
+          customLatitude = null,
+          customLongitude = null,
+          reconTag = originalRequest.reconTag,
+          requesterNote = "Second angle requested",
+          parentRequestId = originalRequest.reconRequestId,
+        )
+        mutableUiState.update {
+          it.copy(isBusy = false, statusBannerMessage = "Second viewing angle requested (requires an independent Scout).")
+        }
+        refreshWorkspaceData()
+      } catch (error: Exception) {
+        mutableUiState.update { it.copy(isBusy = false, errorBannerMessage = error.message) }
+      }
+    }
+  }
+
+  suspend fun createTemporaryClipShareUrl(reconRequestId: Int): String? {
+    return try {
+      val response = apiClient.createTemporaryClipShareLink(reconRequestId, expiresInMinutes = 60)
+      mutableUiState.update {
+        it.copy(statusBannerMessage = "Temporary share link created (expires ${response.expiresAt}).")
+      }
+      response.shareUrl
+    } catch (error: Exception) {
+      mutableUiState.update { it.copy(errorBannerMessage = error.message) }
+      null
+    }
+  }
+
+  fun compareTwoSpots(firstPoiId: Int, secondPoiId: Int) {
+    viewModelScope.launch {
+      mutableUiState.update { it.copy(isBusy = true, errorBannerMessage = null) }
+      try {
+        val result = apiClient.fetchStreetCoverageAndTrends(firstPoiId to secondPoiId)
+        mutableUiState.update {
+          it.copy(
+            isBusy = false,
+            streetComparison = result.comparison,
+            streetTrends = result.streetConditionTrends,
+          )
+        }
+      } catch (error: Exception) {
+        mutableUiState.update { it.copy(isBusy = false, errorBannerMessage = error.message) }
+      }
+    }
+  }
+
+  fun postCommunityStreetUpdate(category: String, summaryNote: String) {
+    viewModelScope.launch {
+      mutableUiState.update { it.copy(isBusy = true, errorBannerMessage = null) }
+      val spot = mutableUiState.value.selectedSpot
+      val fallbackGps = if (spot == null) {
+        mutableUiState.value.latestGpsSnapshot ?: fetchSingleForegroundGpsFix()
+      } else {
+        null
+      }
+      val lat = spot?.latitude ?: fallbackGps?.latitude
+      val lng = spot?.longitude ?: fallbackGps?.longitude
+      val locationName = spot?.locationName ?: "Public Street Spot"
+      val district = spot?.districtLabel ?: "Philippines"
+      if (lat == null || lng == null) {
+        mutableUiState.update {
+          it.copy(
+            isBusy = false,
+            errorBannerMessage = "Tap a public spot on the map first before posting a street observation.",
+          )
+        }
+        return@launch
+      }
+      try {
+        val res = apiClient.postCommunityStreetUpdate(
+          category = category,
+          locationName = locationName,
+          districtLabel = district,
+          latitude = lat,
+          longitude = lng,
+          summaryNote = summaryNote,
+          pointOfInterestId = spot?.pointOfInterestId,
+        )
+        val refreshed = runCatching { apiClient.fetchCommunityStreetUpdates() }.getOrNull()
+        mutableUiState.update {
+          it.copy(
+            isBusy = false,
+            communityUpdates = refreshed?.communityUpdates ?: it.communityUpdates,
+            statusBannerMessage = res.message ?: "Community street observation posted.",
+          )
+        }
+      } catch (error: Exception) {
+        mutableUiState.update { it.copy(isBusy = false, errorBannerMessage = error.message) }
+      }
+    }
+  }
+
+  fun reportCommunityStreetUpdate(updateId: Int) {
+    viewModelScope.launch {
+      try {
+        val res = apiClient.reportCommunityStreetUpdate(updateId)
+        mutableUiState.update { it.copy(statusBannerMessage = res.message ?: "Observation reported for moderation.") }
+      } catch (error: Exception) {
+        mutableUiState.update { it.copy(errorBannerMessage = error.message) }
+      }
+    }
+  }
+
+  fun updateScoutRadarRadius(radiusMeters: Int) {
+    viewModelScope.launch {
+      mutableUiState.update { it.copy(isBusy = true, errorBannerMessage = null) }
+      try {
+        val res = apiClient.updatePreferredScoutRadius(radiusMeters)
+        mutableUiState.update {
+          it.copy(
+            isBusy = false,
+            currentUser = it.currentUser?.copy(preferredScoutRadiusMeters = radiusMeters),
+            statusBannerMessage = res.message ?: "Radar radius set to ${radiusMeters}m.",
+          )
         }
       } catch (error: Exception) {
         mutableUiState.update { it.copy(isBusy = false, errorBannerMessage = error.message) }
@@ -468,6 +848,10 @@ class PaCheckAppStateStore(application: Application) : AndroidViewModel(applicat
 
     mutableUiState.update { it.copy(isScoutOnDuty = true, errorBannerMessage = null) }
     radarNotifier.resetAlertedRequests()
+    startForegroundRadarPollingLoop()
+  }
+
+  private fun startForegroundRadarPollingLoop() {
     foregroundRadarPollingJob?.cancel()
     foregroundRadarPollingJob = viewModelScope.launch {
       while (isActive && mutableUiState.value.isScoutOnDuty) {
@@ -490,6 +874,17 @@ class PaCheckAppStateStore(application: Application) : AndroidViewModel(applicat
         }
         delay(10_000)
       }
+    }
+  }
+
+  fun pauseForegroundRadarForBackground() {
+    // Strictly uphold foreground-only location disclosure: never poll GPS while app is backgrounded.
+    stopScoutDutyLoop()
+  }
+
+  fun resumeForegroundRadarIfOnDuty() {
+    if (mutableUiState.value.isAuthenticated && mutableUiState.value.isScoutOnDuty && foregroundRadarPollingJob == null) {
+      startForegroundRadarPollingLoop()
     }
   }
 
@@ -549,10 +944,23 @@ class PaCheckAppStateStore(application: Application) : AndroidViewModel(applicat
       mutableUiState.update { it.copy(isBusy = true, errorBannerMessage = null) }
       val gpsFix = fetchSingleForegroundGpsFix() ?: mutableUiState.value.latestGpsSnapshot
       if (gpsFix == null) {
-        blurredMp4File.delete()
-        mutableUiState.update { it.copy(isBusy = false, errorBannerMessage = "Fresh GPS fix is required during upload.") }
+        mutableUiState.update {
+          it.copy(
+            isBusy = false,
+            pendingRetryUpload = PendingRetryClipUpload(
+              target = target,
+              orientationDeltaDegrees = orientationDeltaDegrees,
+              scoutQuickVerdict = scoutQuickVerdict,
+              blurredMp4File = blurredMp4File,
+              lastErrorMessage = "Waiting for GPS fix before retrying upload.",
+            ),
+            activeCameraTarget = null,
+            errorBannerMessage = "Fresh GPS fix is required during upload. Clip saved locally for retry.",
+          )
+        }
         return@launch
       }
+      var shouldKeepFileForRetry = false
       try {
         apiClient.uploadPreBlurredSilentVideo(
           reconRequestId = target.assignment.reconRequestId,
@@ -566,23 +974,108 @@ class PaCheckAppStateStore(application: Application) : AndroidViewModel(applicat
           it.copy(
             isBusy = false,
             activeCameraTarget = null,
+            pendingRetryUpload = null,
             statusBannerMessage = "Clip uploaded! Points arrive once approved.",
           )
         }
         refreshWorkspaceData()
       } catch (error: Exception) {
-        mutableUiState.update { it.copy(isBusy = false, errorBannerMessage = error.message) }
+        val isTransientNetworkError = error !is BackendApiException || error.httpStatusCode == 0 || error.httpStatusCode >= 500
+        if (isTransientNetworkError && blurredMp4File.exists()) {
+          shouldKeepFileForRetry = true
+          mutableUiState.update {
+            it.copy(
+              isBusy = false,
+              activeCameraTarget = null,
+              pendingRetryUpload = PendingRetryClipUpload(
+                target = target,
+                orientationDeltaDegrees = orientationDeltaDegrees,
+                scoutQuickVerdict = scoutQuickVerdict,
+                blurredMp4File = blurredMp4File,
+                lastErrorMessage = error.message ?: "Connection interrupted.",
+              ),
+              errorBannerMessage = "Connection interrupted. Your blurred clip is kept locally — tap Retry Upload when signal returns.",
+            )
+          }
+        } else {
+          mutableUiState.update {
+            it.copy(
+              isBusy = false,
+              activeCameraTarget = null,
+              pendingRetryUpload = null,
+              errorBannerMessage = error.message,
+            )
+          }
+        }
       } finally {
-        blurredMp4File.delete()
+        if (!shouldKeepFileForRetry && blurredMp4File.exists()) {
+          blurredMp4File.delete()
+        }
       }
     }
   }
 
-  fun reportGuardAskedToStop(reconRequestId: Int) {
+  fun retryPendingClipUpload() {
+    val pending = mutableUiState.value.pendingRetryUpload ?: return
+    if (!pending.blurredMp4File.exists()) {
+      mutableUiState.update {
+        it.copy(pendingRetryUpload = null, errorBannerMessage = "Saved clip file is no longer available. Please record again.")
+      }
+      return
+    }
     viewModelScope.launch {
       mutableUiState.update { it.copy(isBusy = true, errorBannerMessage = null) }
       try {
-        apiClient.reportUnsafeOrGuardBlock(reconRequestId, "guard_asked_to_stop")
+        val refreshedSession = apiClient.startLiveRecordingSession(pending.target.assignment.reconRequestId)
+        val refreshedTarget = pending.target.copy(recordingSessionToken = refreshedSession.recordingSessionToken)
+        uploadBakedBlurredClip(
+          target = refreshedTarget,
+          orientationDeltaDegrees = pending.orientationDeltaDegrees,
+          scoutQuickVerdict = pending.scoutQuickVerdict,
+          blurredMp4File = pending.blurredMp4File,
+        )
+      } catch (error: Exception) {
+        val isTransient = error !is BackendApiException || error.httpStatusCode == 0 || error.httpStatusCode >= 500
+        if (isTransient) {
+          mutableUiState.update {
+            it.copy(
+              isBusy = false,
+              pendingRetryUpload = pending.copy(lastErrorMessage = error.message ?: "Connection interrupted."),
+              errorBannerMessage = error.message ?: "Still offline. Tap Retry Upload once signal returns.",
+            )
+          }
+        } else {
+          if (pending.blurredMp4File.exists()) {
+            runCatching { pending.blurredMp4File.delete() }
+          }
+          mutableUiState.update {
+            it.copy(
+              isBusy = false,
+              pendingRetryUpload = null,
+              errorBannerMessage = error.message ?: "This claim expired or can no longer accept uploads. Local clip cleared.",
+            )
+          }
+          refreshWorkspaceData()
+        }
+      }
+    }
+  }
+
+  fun discardPendingClipUpload() {
+    val pending = mutableUiState.value.pendingRetryUpload
+    if (pending != null && pending.blurredMp4File.exists()) {
+      pending.blurredMp4File.delete()
+    }
+    mutableUiState.update {
+      it.copy(pendingRetryUpload = null, statusBannerMessage = "Pending local clip discarded safely.")
+    }
+  }
+
+  fun reportGuardAskedToStop(reconRequestId: Int, reason: String = "guard_asked_to_stop") {
+    viewModelScope.launch {
+      mutableUiState.update { it.copy(isBusy = true, errorBannerMessage = null) }
+      try {
+        apiClient.reportUnsafeOrGuardBlock(reconRequestId, reason)
         mutableUiState.update {
           it.copy(
             isBusy = false,
@@ -754,14 +1247,37 @@ class PaCheckAppStateStore(application: Application) : AndroidViewModel(applicat
   }
 
   fun suggestPermanentOutdoorSpot(locationName: String, districtLabel: String, exteriorNote: String) {
-    val gps = mutableUiState.value.latestGpsSnapshot
-      ?: mutableUiState.value.selectedSpot?.let { GpsLocationFix(it.latitude, it.longitude, 25) }
-      ?: GpsLocationFix(14.5547, 121.0244, 50)
     viewModelScope.launch {
       mutableUiState.update { it.copy(isBusy = true, errorBannerMessage = null) }
+      val gps = mutableUiState.value.selectedSpot?.let { GpsLocationFix(it.latitude, it.longitude, 25) }
+        ?: mutableUiState.value.latestGpsSnapshot
+        ?: fetchSingleForegroundGpsFix()
+      if (gps == null) {
+        mutableUiState.update {
+          it.copy(
+            isBusy = false,
+            errorBannerMessage = "Tap a public spot on the map or allow foreground location first so your suggestion has real coordinates.",
+          )
+        }
+        return@launch
+      }
       try {
         apiClient.suggestPublicOutdoorSpot(locationName, districtLabel, exteriorNote, gps.latitude, gps.longitude)
         mutableUiState.update { it.copy(isBusy = false, statusBannerMessage = "Spot suggestion submitted for review.") }
+      } catch (error: Exception) {
+        mutableUiState.update { it.copy(isBusy = false, errorBannerMessage = error.message) }
+      }
+    }
+  }
+
+  fun deleteAccount(confirmationText: String, currentPassword: String) {
+    viewModelScope.launch {
+      mutableUiState.update { it.copy(isBusy = true, errorBannerMessage = null, statusBannerMessage = null) }
+      try {
+        apiClient.deleteUserAccount(confirmationText, currentPassword)
+        clearLocalSessionStateAndFiles(
+          statusMessage = "Your account and personal data have been permanently deleted.",
+        )
       } catch (error: Exception) {
         mutableUiState.update { it.copy(isBusy = false, errorBannerMessage = error.message) }
       }
@@ -772,60 +1288,62 @@ class PaCheckAppStateStore(application: Application) : AndroidViewModel(applicat
     stopScoutDutyLoop()
     viewModelScope.launch {
       apiClient.signOutMobileSession()
-      mutableUiState.update {
-        it.copy(
-          isAuthenticated = false,
-          currentUser = null,
-          isScoutOnDuty = false,
-          nearbyOpenRequests = emptyList(),
-          selectedSpot = null,
-          activeDirectionsRoute = null,
-          activeCameraTarget = null,
-          activeClipReviewRequest = null,
-          activeTab = MainNavTab.CHECK,
-          statusBannerMessage = "Signed out.",
-        )
-      }
+      clearLocalSessionStateAndFiles(statusMessage = "Signed out.")
     }
   }
 
   @SuppressLint("MissingPermission")
-  private suspend fun fetchSingleForegroundGpsFix(): GpsLocationFix? = suspendCancellableCoroutine { continuation ->
-    val cancellationToken = CancellationTokenSource()
-    continuation.invokeOnCancellation { cancellationToken.cancel() }
-    fusedLocationClient.getCurrentLocation(Priority.PRIORITY_HIGH_ACCURACY, cancellationToken.token)
-      .addOnSuccessListener { location: Location? ->
-        if (location != null) {
-          if (continuation.isActive) {
-            continuation.resume(
-              GpsLocationFix(
-                latitude = location.latitude,
-                longitude = location.longitude,
-                accuracyMeters = location.accuracy.toInt().coerceAtLeast(1),
-              ),
-            )
-          }
-        } else {
-          fusedLocationClient.lastLocation
-            .addOnSuccessListener { lastKnown ->
+  private suspend fun fetchSingleForegroundGpsFix(): GpsLocationFix? {
+    val appContext = getApplication<Application>()
+    val hasFine = ContextCompat.checkSelfPermission(appContext, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+    val hasCoarse = ContextCompat.checkSelfPermission(appContext, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
+    if (!hasFine && !hasCoarse) {
+      return null
+    }
+    return suspendCancellableCoroutine { continuation ->
+      try {
+        val cancellationToken = CancellationTokenSource()
+        continuation.invokeOnCancellation { cancellationToken.cancel() }
+        fusedLocationClient.getCurrentLocation(Priority.PRIORITY_HIGH_ACCURACY, cancellationToken.token)
+          .addOnSuccessListener { location: Location? ->
+            if (location != null) {
               if (continuation.isActive) {
                 continuation.resume(
-                  lastKnown?.let {
-                    GpsLocationFix(it.latitude, it.longitude, it.accuracy.toInt().coerceAtLeast(5))
-                  },
+                  GpsLocationFix(
+                    latitude = location.latitude,
+                    longitude = location.longitude,
+                    accuracyMeters = location.accuracy.toInt().coerceAtLeast(1),
+                  ),
                 )
               }
+            } else {
+              fusedLocationClient.lastLocation
+                .addOnSuccessListener { lastKnown ->
+                  if (continuation.isActive) {
+                    continuation.resume(
+                      lastKnown?.let {
+                        GpsLocationFix(it.latitude, it.longitude, it.accuracy.toInt().coerceAtLeast(5))
+                      },
+                    )
+                  }
+                }
+                .addOnFailureListener { if (continuation.isActive) continuation.resume(null) }
             }
-            .addOnFailureListener { if (continuation.isActive) continuation.resume(null) }
-        }
-      }
-      .addOnFailureListener {
+          }
+          .addOnFailureListener {
+            if (continuation.isActive) continuation.resume(null)
+          }
+      } catch (_: SecurityException) {
         if (continuation.isActive) continuation.resume(null)
       }
+    }
   }
 
   override fun onCleared() {
     stopScoutDutyLoop()
+    weatherFetchJob?.cancel()
+    otpCooldownTimerJob?.cancel()
+    deleteCachedRecordingFiles()
     super.onCleared()
   }
 }

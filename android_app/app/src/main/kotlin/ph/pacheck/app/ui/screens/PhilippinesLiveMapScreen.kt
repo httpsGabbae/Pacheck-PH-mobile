@@ -1,5 +1,6 @@
 package ph.pacheck.app.ui.screens
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -9,11 +10,14 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
@@ -66,33 +70,46 @@ import org.maplibre.geojson.FeatureCollection
 import org.maplibre.geojson.LineString
 import org.maplibre.geojson.Point
 import org.maplibre.geojson.Polygon
+import ph.pacheck.app.BuildConfig
 import ph.pacheck.app.data.ApprovedPointOfInterest
 import ph.pacheck.app.data.PaCheckDomainHelpers
 import ph.pacheck.app.data.PaCheckUiState
+import ph.pacheck.app.data.RejectedPinAppealContext
 import ph.pacheck.app.data.RequesterCheckRecord
+import ph.pacheck.app.data.SavedUserLocation
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.rememberUpdatedState
 
 private const val OPENFREEMAP_LIGHT_STYLE_URI = "https://tiles.openfreemap.org/styles/liberty"
 private const val OPENFREEMAP_DARK_STYLE_URI = "https://tiles.openfreemap.org/styles/dark"
-private const val ESRI_SATELLITE_INLINE_STYLE_JSON = """
-{
-  "version": 8,
-  "sources": {
-    "esri-satellite": {
-      "type": "raster",
-      "tiles": ["https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}"],
-      "tileSize": 256,
-      "attribution": "Esri World Imagery"
-    }
-  },
-  "layers": [
+
+private fun buildLicensedSatelliteStyleJsonOrNull(): String? {
+  val licensedTileTemplate = BuildConfig.SATELLITE_TILE_URL_TEMPLATE.trim()
+  if (licensedTileTemplate.isEmpty()) return null
+  val escapedTemplate = licensedTileTemplate.replace("\\", "\\\\").replace("\"", "\\\"")
+  return """
     {
-      "id": "esri-satellite-layer",
-      "type": "raster",
-      "source": "esri-satellite"
+      "version": 8,
+      "sources": {
+        "licensed-satellite": {
+          "type": "raster",
+          "tiles": ["$escapedTemplate"],
+          "tileSize": 256
+        }
+      },
+      "layers": [
+        {
+          "id": "licensed-satellite-layer",
+          "type": "raster",
+          "source": "licensed-satellite"
+        }
+      ]
     }
-  ]
+  """.trimIndent()
 }
-"""
 
 private const val SOURCE_HEAT_ZONES = "pcph_heat_zones_source"
 private const val SOURCE_PRIVATE_ZONES = "pcph_private_zones_source"
@@ -108,48 +125,79 @@ fun PhilippinesLiveMapScreen(
   uiState: PaCheckUiState,
   onSearchQueryChange: (String) -> Unit,
   onToggleSatellite: (Boolean) -> Unit,
+  onToggleHeatLayer: (Boolean) -> Unit,
+  onToggleRestrictedLayer: (Boolean) -> Unit,
   onRefreshMap: () -> Unit,
   onSelectPoi: (ApprovedPointOfInterest) -> Unit,
+  onSelectSavedLocation: (SavedUserLocation) -> Unit,
+  onSaveSelectedSpot: () -> Unit,
+  onDeleteSavedLocation: (Int) -> Unit,
   onClearSelectedSpot: () -> Unit,
   onTapMapCoordinate: (latitude: Double, longitude: Double) -> Unit,
+  onSubmitRestrictedAppeal: (RejectedPinAppealContext, String) -> Unit,
+  onDismissRestrictedAppeal: () -> Unit,
   onFlyToDistrict: (latitude: Double, longitude: Double) -> Unit,
+  onCameraFlyConsumed: () -> Unit,
   onLoadDirections: (travelMode: String) -> Unit,
+  onAcceptLocationDisclosure: () -> Unit,
   onSubmitCheckRequest: (reconTag: String, requesterNote: String) -> Unit,
+  onCancelOpenCheck: (Int) -> Unit,
+  onRequestSecondAngle: (RequesterCheckRecord) -> Unit,
+  onCompareTwoSpots: (Int, Int) -> Unit,
+  onPostCommunityUpdate: (category: String, summaryNote: String) -> Unit,
+  onReportCommunityUpdate: (Int) -> Unit,
   onOpenClipReview: (RequesterCheckRecord) -> Unit,
 ) {
   val context = LocalContext.current
   val lifecycleOwner = LocalLifecycleOwner.current
+  val latestUiState by rememberUpdatedState(uiState)
+  val latestOnSelectPoi by rememberUpdatedState(onSelectPoi)
+  val latestOnTapMapCoordinate by rememberUpdatedState(onTapMapCoordinate)
+  val licensedSatelliteStyleJson = remember { buildLicensedSatelliteStyleJsonOrNull() }
+  val isSatelliteAvailable = licensedSatelliteStyleJson != null
 
   remember(context) {
     MapLibre.getInstance(context)
     true
   }
 
-  val mapView = remember { MapView(context) }
+  val mapView = remember {
+    MapView(context).apply { onCreate(null) }
+  }
   var activeMap by remember { mutableStateOf<MapLibreMap?>(null) }
   var loadedStyleKey by remember { mutableStateOf("") }
+  var isMapDestroyed by remember { mutableStateOf(false) }
+  var isSheetExpanded by remember { mutableStateOf(false) }
 
   DisposableEffect(lifecycleOwner, mapView) {
     val observer = LifecycleEventObserver { _, event ->
+      if (isMapDestroyed) return@LifecycleEventObserver
       when (event) {
         Lifecycle.Event.ON_START -> mapView.onStart()
         Lifecycle.Event.ON_RESUME -> mapView.onResume()
         Lifecycle.Event.ON_PAUSE -> mapView.onPause()
         Lifecycle.Event.ON_STOP -> mapView.onStop()
-        Lifecycle.Event.ON_DESTROY -> mapView.onDestroy()
+        Lifecycle.Event.ON_DESTROY -> {
+          mapView.onDestroy()
+          isMapDestroyed = true
+        }
         else -> Unit
       }
     }
     lifecycleOwner.lifecycle.addObserver(observer)
     onDispose {
       lifecycleOwner.lifecycle.removeObserver(observer)
-      mapView.onStop()
-      mapView.onDestroy()
+      if (!isMapDestroyed) {
+        runCatching { mapView.onPause() }
+        runCatching { mapView.onStop() }
+        runCatching { mapView.onDestroy() }
+        isMapDestroyed = true
+      }
     }
   }
 
   val desiredStyleKey = when {
-    uiState.isSatelliteMap -> "satellite"
+    uiState.isSatelliteMap && isSatelliteAvailable -> "satellite"
     uiState.isDarkTheme -> "dark"
     else -> "light"
   }
@@ -157,8 +205,8 @@ fun PhilippinesLiveMapScreen(
   LaunchedEffect(activeMap, desiredStyleKey) {
     val map = activeMap ?: return@LaunchedEffect
     if (loadedStyleKey == desiredStyleKey) return@LaunchedEffect
-    val styleBuilder = if (uiState.isSatelliteMap) {
-      Style.Builder().fromJson(ESRI_SATELLITE_INLINE_STYLE_JSON)
+    val styleBuilder = if (uiState.isSatelliteMap && licensedSatelliteStyleJson != null) {
+      Style.Builder().fromJson(licensedSatelliteStyleJson)
     } else if (uiState.isDarkTheme) {
       Style.Builder().fromUri(OPENFREEMAP_DARK_STYLE_URI)
     } else {
@@ -167,15 +215,17 @@ fun PhilippinesLiveMapScreen(
     map.setStyle(styleBuilder) { loadedStyle ->
       loadedStyleKey = desiredStyleKey
       installPaCheckOverlayLayers(loadedStyle)
-      syncPaCheckOverlayGeoJson(loadedStyle, uiState)
+      syncPaCheckOverlayGeoJson(loadedStyle, latestUiState)
     }
   }
 
-  LaunchedEffect(uiState.cameraFlyToTarget) {
+  LaunchedEffect(activeMap, uiState.cameraFlyToTarget) {
+    val map = activeMap ?: return@LaunchedEffect
     val target = uiState.cameraFlyToTarget ?: return@LaunchedEffect
-    activeMap?.animateCamera(
+    map.animateCamera(
       CameraUpdateFactory.newLatLngZoom(LatLng(target.first, target.second), 15.0),
     )
+    onCameraFlyConsumed()
   }
 
   LaunchedEffect(
@@ -183,6 +233,8 @@ fun PhilippinesLiveMapScreen(
     uiState.pointsOfInterest,
     uiState.restrictedZones,
     uiState.activeScoutHeatZones,
+    uiState.showHeatZonesLayer,
+    uiState.showRestrictedZonesLayer,
     uiState.selectedSpot,
     uiState.activeDirectionsRoute,
   ) {
@@ -204,7 +256,6 @@ fun PhilippinesLiveMapScreen(
     AndroidView(
       modifier = Modifier.fillMaxSize(),
       factory = {
-        mapView.onCreate(null)
         mapView.getMapAsync { mapLibreMap ->
           activeMap = mapLibreMap
           mapLibreMap.setLatLngBoundsForCameraTarget(PHILIPPINES_BOUNDS)
@@ -220,12 +271,12 @@ fun PhilippinesLiveMapScreen(
             val hitFeatures = mapLibreMap.queryRenderedFeatures(screenPoint, "pcph_poi_circle_layer")
             val hitPoiId = hitFeatures.firstOrNull()?.getNumberProperty("poi_id")?.toInt()
             val matchedPoi = hitPoiId?.let { id ->
-              uiState.pointsOfInterest.firstOrNull { it.pointOfInterestId == id }
+              latestUiState.pointsOfInterest.firstOrNull { it.pointOfInterestId == id }
             }
             if (matchedPoi != null) {
-              onSelectPoi(matchedPoi)
+              latestOnSelectPoi(matchedPoi)
             } else {
-              onTapMapCoordinate(clickedLatLng.latitude, clickedLatLng.longitude)
+              latestOnTapMapCoordinate(clickedLatLng.latitude, clickedLatLng.longitude)
             }
             true
           }
@@ -263,13 +314,15 @@ fun PhilippinesLiveMapScreen(
           )
         }
 
-        Surface(shape = CircleShape, color = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f), shadowElevation = 4.dp) {
-          IconButton(onClick = { onToggleSatellite(!uiState.isSatelliteMap) }) {
-            Icon(
-              Icons.Default.Layers,
-              contentDescription = "Toggle satellite",
-              tint = if (uiState.isSatelliteMap) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-            )
+        if (isSatelliteAvailable) {
+          Surface(shape = CircleShape, color = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f), shadowElevation = 4.dp) {
+            IconButton(onClick = { onToggleSatellite(!uiState.isSatelliteMap) }) {
+              Icon(
+                Icons.Default.Layers,
+                contentDescription = "Toggle satellite",
+                tint = if (uiState.isSatelliteMap) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+              )
+            }
           }
         }
 
@@ -277,6 +330,26 @@ fun PhilippinesLiveMapScreen(
           IconButton(onClick = onRefreshMap) {
             Icon(Icons.Default.Refresh, contentDescription = "Refresh map")
           }
+        }
+      }
+
+      if (uiState.safetyStatus.isTyphoonPauseEnabled || uiState.safetyStatus.isCurfewActive) {
+        Surface(
+          shape = RoundedCornerShape(12.dp),
+          color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.95f),
+          modifier = Modifier.fillMaxWidth(),
+        ) {
+          val noticeText = if (uiState.safetyStatus.isTyphoonPauseEnabled) {
+            "Weather / typhoon safety pause is active. Live checks are temporarily paused."
+          } else {
+            "Night safety curfew is active (${uiState.safetyStatus.curfewStartHour}:00–${uiState.safetyStatus.curfewEndHour}:00 PHT). Live checks resume after curfew."
+          }
+          Text(
+            text = noticeText,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onErrorContainer,
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+          )
         }
       }
 
@@ -322,8 +395,66 @@ fun PhilippinesLiveMapScreen(
           }
         }
       }
+
+      Row(
+        modifier = Modifier
+          .fillMaxWidth()
+          .horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+      ) {
+        FilterChip(
+          selected = uiState.showHeatZonesLayer,
+          onClick = { onToggleHeatLayer(!uiState.showHeatZonesLayer) },
+          label = { Text("Scout Areas") },
+        )
+        FilterChip(
+          selected = uiState.showRestrictedZonesLayer,
+          onClick = { onToggleRestrictedLayer(!uiState.showRestrictedZonesLayer) },
+          label = { Text("Restricted Zones") },
+        )
+      }
     }
 
+    val appealContext = uiState.lastRejectedPinForAppeal
+    if (appealContext != null) {
+      var appealExplanation by remember(appealContext) { mutableStateOf("") }
+      AlertDialog(
+        onDismissRequest = onDismissRestrictedAppeal,
+        title = { Text("Area Marked ${appealContext.classificationKind.replaceFirstChar { it.uppercase() }}") },
+        text = {
+          Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(appealContext.reasonMessage, style = MaterialTheme.typography.bodySmall)
+            Text(
+              "Automated map checks are safety estimates, not legal determinations. If this is a public street, appeal for human admin review:",
+              style = MaterialTheme.typography.labelSmall,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            OutlinedTextField(
+              value = appealExplanation,
+              onValueChange = { appealExplanation = it.take(260) },
+              label = { Text("Why is this a public street? (10+ chars)") },
+              modifier = Modifier.fillMaxWidth(),
+            )
+          }
+        },
+        confirmButton = {
+          Button(
+            onClick = { onSubmitRestrictedAppeal(appealContext, appealExplanation) },
+            enabled = appealExplanation.trim().length >= 10 && !uiState.isBusy,
+          ) { Text("Submit Appeal") }
+        },
+        dismissButton = {
+          TextButton(onClick = onDismissRestrictedAppeal) { Text("Close") }
+        },
+      )
+    }
+
+    val readyClipCount = uiState.requesterRequests.count { it.hasPlayableVideo == 1 }
+    val sheetMaxHeight = when {
+      uiState.selectedSpot != null -> 450.dp
+      isSheetExpanded -> 540.dp
+      else -> 260.dp
+    }
     Surface(
       shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
       color = MaterialTheme.colorScheme.surface.copy(alpha = 0.97f),
@@ -331,15 +462,52 @@ fun PhilippinesLiveMapScreen(
       modifier = Modifier
         .align(Alignment.BottomCenter)
         .fillMaxWidth()
-        .heightIn(max = if (uiState.selectedSpot != null) 410.dp else 210.dp),
+        .heightIn(max = sheetMaxHeight),
     ) {
-      CheckSpotBottomSheetContent(
-        uiState = uiState,
-        onClearSelectedSpot = onClearSelectedSpot,
-        onSubmitLiveCheck = onSubmitCheckRequest,
-        onRequestDirections = onLoadDirections,
-        onOpenClipReview = onOpenClipReview,
-      )
+      Column(modifier = Modifier.fillMaxWidth()) {
+        if (uiState.selectedSpot == null) {
+          Row(
+            modifier = Modifier
+              .fillMaxWidth()
+              .clickable { isSheetExpanded = !isSheetExpanded }
+              .padding(horizontal = 16.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+          ) {
+            Text(
+              text = buildString {
+                append(if (isSheetExpanded) "Collapse panel" else "Expand recent checks & street notes")
+                if (readyClipCount > 0) append(" • $readyClipCount clip(s) ready")
+              },
+              style = MaterialTheme.typography.labelMedium,
+              color = MaterialTheme.colorScheme.primary,
+            )
+            Icon(
+              imageVector = if (isSheetExpanded) Icons.Default.ExpandMore else Icons.Default.ExpandLess,
+              contentDescription = if (isSheetExpanded) "Collapse sheet" else "Expand sheet",
+              tint = MaterialTheme.colorScheme.primary,
+              modifier = Modifier.size(20.dp),
+            )
+          }
+        }
+        CheckSpotBottomSheetContent(
+          uiState = uiState,
+          onClearSelectedSpot = onClearSelectedSpot,
+          onSelectPoi = onSelectPoi,
+          onSelectSavedLocation = onSelectSavedLocation,
+          onSaveSelectedSpot = onSaveSelectedSpot,
+          onDeleteSavedLocation = onDeleteSavedLocation,
+          onSubmitLiveCheck = onSubmitCheckRequest,
+          onCancelOpenCheck = onCancelOpenCheck,
+          onRequestSecondAngle = onRequestSecondAngle,
+          onRequestDirections = onLoadDirections,
+          onAcceptLocationDisclosure = onAcceptLocationDisclosure,
+          onCompareTwoSpots = onCompareTwoSpots,
+          onPostCommunityUpdate = onPostCommunityUpdate,
+          onReportCommunityUpdate = onReportCommunityUpdate,
+          onOpenClipReview = onOpenClipReview,
+        )
+      }
     }
   }
 }
@@ -417,28 +585,34 @@ private fun installPaCheckOverlayLayers(style: Style) {
 }
 
 private fun syncPaCheckOverlayGeoJson(style: Style, uiState: PaCheckUiState) {
-  val heatFeatures = uiState.activeScoutHeatZones.map { cell ->
-    Feature.fromGeometry(Point.fromLngLat(cell.centerLongitude, cell.centerLatitude))
+  val heatFeatures = if (uiState.showHeatZonesLayer) {
+    uiState.activeScoutHeatZones.map { cell ->
+      Feature.fromGeometry(Point.fromLngLat(cell.centerLongitude, cell.centerLatitude))
+    }
+  } else {
+    emptyList()
   }
   style.getSourceAs<GeoJsonSource>(SOURCE_HEAT_ZONES)?.setGeoJson(FeatureCollection.fromFeatures(heatFeatures))
 
   val privateFeatures = mutableListOf<Feature>()
   val restrictedFeatures = mutableListOf<Feature>()
-  for (zone in uiState.restrictedZones) {
-    if (zone.bounds.size == 4) {
-      val south = zone.bounds[0]
-      val north = zone.bounds[1]
-      val west = zone.bounds[2]
-      val east = zone.bounds[3]
-      val ring = listOf(
-        Point.fromLngLat(west, south),
-        Point.fromLngLat(east, south),
-        Point.fromLngLat(east, north),
-        Point.fromLngLat(west, north),
-        Point.fromLngLat(west, south),
-      )
-      val feature = Feature.fromGeometry(Polygon.fromLngLats(listOf(ring)))
-      if (zone.zoneKind == "private") privateFeatures.add(feature) else restrictedFeatures.add(feature)
+  if (uiState.showRestrictedZonesLayer) {
+    for (zone in uiState.restrictedZones) {
+      if (zone.bounds.size == 4) {
+        val south = zone.bounds[0]
+        val north = zone.bounds[1]
+        val west = zone.bounds[2]
+        val east = zone.bounds[3]
+        val ring = listOf(
+          Point.fromLngLat(west, south),
+          Point.fromLngLat(east, south),
+          Point.fromLngLat(east, north),
+          Point.fromLngLat(west, north),
+          Point.fromLngLat(west, south),
+        )
+        val feature = Feature.fromGeometry(Polygon.fromLngLats(listOf(ring)))
+        if (zone.zoneKind == "private") privateFeatures.add(feature) else restrictedFeatures.add(feature)
+      }
     }
   }
   style.getSourceAs<GeoJsonSource>(SOURCE_PRIVATE_ZONES)?.setGeoJson(FeatureCollection.fromFeatures(privateFeatures))

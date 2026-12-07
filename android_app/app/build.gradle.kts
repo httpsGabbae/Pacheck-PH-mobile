@@ -16,6 +16,10 @@ val playIntegrityCloudProjectNumber: String =
   (project.findProperty("PCPH_PLAY_INTEGRITY_CLOUD_PROJECT_NUMBER") as? String)?.trim()
     ?: ""
 
+val licensedSatelliteTileUrlTemplate: String =
+  (project.findProperty("PCPH_SATELLITE_TILE_URL_TEMPLATE") as? String)?.trim()
+    ?: ""
+
 android {
   namespace = "ph.pacheck.app"
   compileSdk = 36
@@ -28,6 +32,7 @@ android {
     versionName = "1.0.0"
 
     buildConfigField("String", "PLAY_INTEGRITY_CLOUD_PROJECT_NUMBER", "\"$playIntegrityCloudProjectNumber\"")
+    buildConfigField("String", "SATELLITE_TILE_URL_TEMPLATE", "\"$licensedSatelliteTileUrlTemplate\"")
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
 

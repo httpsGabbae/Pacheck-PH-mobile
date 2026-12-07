@@ -1,6 +1,9 @@
 package ph.pacheck.app.ui.screens
 
+import android.content.Intent
+import android.net.Uri
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -33,6 +36,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import ph.pacheck.app.BuildConfig
 import ph.pacheck.app.data.PaCheckUiState
 
 @Composable
@@ -46,13 +50,17 @@ fun AccountAndSettingsScreen(
   onChangePassword: (currentPassword: String, newPassword: String) -> Unit,
   onSuggestOutdoorSpot: (name: String, district: String, note: String) -> Unit,
   onUnblockContributor: (Int) -> Unit,
+  onDeleteAccount: (confirmationText: String, currentPassword: String) -> Unit,
   onSignOut: () -> Unit,
 ) {
   val user = uiState.currentUser
+  val context = LocalContext.current
+  val isSatelliteAvailable = remember { BuildConfig.SATELLITE_TILE_URL_TEMPLATE.isNotBlank() }
   var showEditNameDialog by remember { mutableStateOf(false) }
   var showPasswordDialog by remember { mutableStateOf(false) }
   var showSuggestSpotDialog by remember { mutableStateOf(false) }
   var showGuidelinesDialog by remember { mutableStateOf(false) }
+  var showDeleteAccountDialog by remember { mutableStateOf(false) }
 
   if (showEditNameDialog) {
     var nameInput by remember { mutableStateOf(user?.displayName.orEmpty()) }
@@ -69,10 +77,13 @@ fun AccountAndSettingsScreen(
         )
       },
       confirmButton = {
-        Button(onClick = {
-          showEditNameDialog = false
-          onUpdateDisplayName(nameInput)
-        }) { Text("Save") }
+        Button(
+          onClick = {
+            showEditNameDialog = false
+            onUpdateDisplayName(nameInput)
+          },
+          enabled = nameInput.trim().length >= 2,
+        ) { Text("Save") }
       },
       dismissButton = {
         TextButton(onClick = { showEditNameDialog = false }) { Text("Cancel") }
@@ -98,8 +109,8 @@ fun AccountAndSettingsScreen(
           )
           OutlinedTextField(
             value = newPw,
-            onValueChange = { newPw = it },
-            label = { Text("New Password (6+ characters)") },
+            onValueChange = { newPw = it.take(72) },
+            label = { Text("New Password (6–72 characters)") },
             visualTransformation = PasswordVisualTransformation(),
             singleLine = true,
             modifier = Modifier.fillMaxWidth(),
@@ -107,10 +118,13 @@ fun AccountAndSettingsScreen(
         }
       },
       confirmButton = {
-        Button(onClick = {
-          showPasswordDialog = false
-          onChangePassword(currentPw, newPw)
-        }) { Text("Update") }
+        Button(
+          onClick = {
+            showPasswordDialog = false
+            onChangePassword(currentPw, newPw)
+          },
+          enabled = currentPw.isNotEmpty() && newPw.length in 6..72,
+        ) { Text("Update") }
       },
       dismissButton = {
         TextButton(onClick = { showPasswordDialog = false }) { Text("Cancel") }
@@ -155,7 +169,7 @@ fun AccountAndSettingsScreen(
             showSuggestSpotDialog = false
             onSuggestOutdoorSpot(spotName, districtName, vantageNote)
           },
-          enabled = spotName.trim().length >= 3 && districtName.trim().length >= 2,
+          enabled = spotName.trim().length >= 4 && districtName.trim().length >= 2 && vantageNote.trim().length >= 10,
         ) { Text("Submit") }
       },
       dismissButton = {
@@ -174,10 +188,60 @@ fun AccountAndSettingsScreen(
           Text("• Every clip is silent, lasts 3 seconds, blurs faces automatically on your phone, and auto-deletes after 24 hours.")
           Text("• If a security guard asks you to stop filming, tap 'Guard asked me to stop' to cancel safely with zero penalty.")
           Text("• You can report any clip or block any contributor directly from the video player.")
+          Text("• You can permanently delete your account and personal data anytime from this Account screen.")
         }
       },
       confirmButton = {
         Button(onClick = { showGuidelinesDialog = false }) { Text("Got it") }
+      },
+    )
+  }
+
+  if (showDeleteAccountDialog) {
+    var confirmationInput by remember { mutableStateOf("") }
+    var currentPasswordInput by remember { mutableStateOf("") }
+    val requiresPassword = user?.mobileVerifiedAt.isNullOrBlank()
+    AlertDialog(
+      onDismissRequest = { showDeleteAccountDialog = false },
+      title = { Text("Delete Account Permanently") },
+      text = {
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+          Text(
+            "This permanently deletes your profile, mobile number, active sessions, and saved clips. Remaining Check Passes and Scout Points cannot be recovered.",
+            style = MaterialTheme.typography.bodySmall,
+          )
+          OutlinedTextField(
+            value = confirmationInput,
+            onValueChange = { confirmationInput = it.take(12) },
+            label = { Text("Type DELETE to confirm") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
+          )
+          if (requiresPassword) {
+            OutlinedTextField(
+              value = currentPasswordInput,
+              onValueChange = { currentPasswordInput = it },
+              label = { Text("Current Password") },
+              visualTransformation = PasswordVisualTransformation(),
+              singleLine = true,
+              modifier = Modifier.fillMaxWidth(),
+            )
+          }
+        }
+      },
+      confirmButton = {
+        Button(
+          onClick = {
+            showDeleteAccountDialog = false
+            onDeleteAccount(confirmationInput, currentPasswordInput)
+          },
+          enabled = confirmationInput.trim().equals("DELETE", ignoreCase = true)
+            && (!requiresPassword || currentPasswordInput.isNotEmpty()),
+          colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+        ) { Text("Delete Permanently") }
+      },
+      dismissButton = {
+        TextButton(onClick = { showDeleteAccountDialog = false }) { Text("Cancel") }
       },
     )
   }
@@ -248,12 +312,14 @@ fun AccountAndSettingsScreen(
           checked = uiState.isTaglishLanguage,
           onCheckedChange = onToggleTaglish,
         )
-        PreferenceSwitchRow(
-          title = "Satellite Map Default",
-          subtitle = "Start map on satellite view",
-          checked = uiState.isSatelliteMap,
-          onCheckedChange = onToggleSatelliteDefault,
-        )
+        if (isSatelliteAvailable) {
+          PreferenceSwitchRow(
+            title = "Satellite Map Default",
+            subtitle = "Start map on satellite view",
+            checked = uiState.isSatelliteMap,
+            onCheckedChange = onToggleSatelliteDefault,
+          )
+        }
         PreferenceSwitchRow(
           title = "Share General Area Activity",
           subtitle = "Helps show busy Scout areas (~1 km grid, never exact GPS)",
@@ -287,6 +353,27 @@ fun AccountAndSettingsScreen(
       Text("Community & Privacy Guide")
     }
 
+    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+      OutlinedButton(
+        onClick = {
+          val url = "${BuildConfig.API_BASE_URL.trimEnd('/')}/privacy.html"
+          runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
+        },
+        modifier = Modifier.weight(1f),
+      ) {
+        Text("Privacy Policy")
+      }
+      OutlinedButton(
+        onClick = {
+          val url = "${BuildConfig.API_BASE_URL.trimEnd('/')}/terms.html"
+          runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
+        },
+        modifier = Modifier.weight(1f),
+      ) {
+        Text("Terms of Service")
+      }
+    }
+
     // Blocked Contributors management
     if (uiState.blockedContributors.isNotEmpty()) {
       Text("Blocked Contributors", style = MaterialTheme.typography.titleMedium)
@@ -313,14 +400,24 @@ fun AccountAndSettingsScreen(
     }
 
     Spacer(modifier = Modifier.height(4.dp))
-    Button(
+    OutlinedButton(
       onClick = onSignOut,
-      colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
       modifier = Modifier
         .fillMaxWidth()
         .height(48.dp),
     ) {
       Text("Sign Out")
+    }
+
+    Button(
+      onClick = { showDeleteAccountDialog = true },
+      enabled = !uiState.isBusy,
+      colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+      modifier = Modifier
+        .fillMaxWidth()
+        .height(48.dp),
+    ) {
+      Text("Delete Account & Data")
     }
   }
 }

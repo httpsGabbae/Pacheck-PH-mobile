@@ -1,5 +1,7 @@
 package ph.pacheck.app.ui.screens
 
+import android.content.Intent
+import android.net.Uri
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
@@ -54,6 +56,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
@@ -67,6 +71,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import ph.pacheck.app.BuildConfig
 import ph.pacheck.app.R
 import ph.pacheck.app.data.AndroidSmsRetrieverBroadcastListener
 import ph.pacheck.app.data.PaCheckDomainHelpers
@@ -581,6 +586,27 @@ fun SmsOtpAndPasswordAuthScreen(
         style = MaterialTheme.typography.bodySmall,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
       )
+      Row(
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+      ) {
+        val legalBaseUrl = BuildConfig.API_BASE_URL.trimEnd('/')
+        TextButton(
+          onClick = {
+            runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("$legalBaseUrl/privacy.html"))) }
+          },
+        ) {
+          Text("Privacy Policy", style = MaterialTheme.typography.labelSmall)
+        }
+        Text("•", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        TextButton(
+          onClick = {
+            runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("$legalBaseUrl/terms.html"))) }
+          },
+        ) {
+          Text("Terms of Service", style = MaterialTheme.typography.labelSmall)
+        }
+      }
     }
   }
 }
@@ -635,7 +661,8 @@ private fun WebsiteMorphTextField(
       .height(54.dp)
       .clip(RoundedCornerShape(13.dp))
       .background(MaterialTheme.colorScheme.surface)
-      .border(width = borderWidth, color = borderColor, shape = RoundedCornerShape(13.dp)),
+      .border(width = borderWidth, color = borderColor, shape = RoundedCornerShape(13.dp))
+      .semantics(mergeDescendants = true) { contentDescription = label },
   ) {
     Text(
       text = label,

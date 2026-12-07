@@ -2,14 +2,17 @@ package ph.pacheck.app.data
 
 import android.os.Build
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
+import okhttp3.Authenticator
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.MultipartBody
 import okhttp3.OkHttpClient
@@ -46,6 +49,9 @@ class PaCheckBackendApiClient(
   @Volatile
   private var cachedRefreshToken: String = ""
 
+  @Volatile
+  var onSessionExpired: (() -> Unit)? = null
+
   private val baseHttpClient: OkHttpClient = OkHttpClient.Builder()
     .connectTimeout(12, TimeUnit.SECONDS)
     .readTimeout(45, TimeUnit.SECONDS)
@@ -77,18 +83,32 @@ class PaCheckBackendApiClient(
         }
         chain.proceed(requestBuilder.build())
       }
+      .authenticator(
+        Authenticator { _, response ->
+          if (response.request.header("X-PCPH-Auth-Retried") == "1") {
+            return@Authenticator null
+          }
+          val failedToken = response.request.header("Authorization")?.removePrefix("Bearer ")?.trim().orEmpty()
+          val refreshed = runBlocking { tryRotateRefreshToken(failedAccessToken = failedToken) }
+          if (!refreshed || cachedAccessToken.isEmpty()) {
+            return@Authenticator null
+          }
+          response.request.newBuilder()
+            .header("Authorization", "Bearer $cachedAccessToken")
+            .header("X-PCPH-Auth-Retried", "1")
+            .build()
+        },
+      )
       .build()
   }
 
   suspend fun requestSmsOtp(
     mobileNumber: String,
     playIntegrityToken: String,
-    smsRetrieverHash: String = "",
   ): SmsOtpRequestResponse {
     val body = buildJsonObject {
       put("mobile_number", mobileNumber)
       if (playIntegrityToken.isNotEmpty()) put("play_integrity_token", playIntegrityToken)
-      if (smsRetrieverHash.isNotEmpty()) put("sms_retriever_hash", smsRetrieverHash)
     }
     return executeJsonPost("/api/request_sms_otp.php", body, requireAuth = false)
   }
@@ -107,7 +127,7 @@ class PaCheckBackendApiClient(
       put("device_label", currentDeviceLabel())
     }
     val response: MobileAuthResponse = executeJsonPost("/api/verify_sms_otp.php", body, requireAuth = false)
-    persistTokenPair(response.mobileTokens)
+    persistRequiredTokenPair(response.mobileTokens)
     return response
   }
 
@@ -126,7 +146,23 @@ class PaCheckBackendApiClient(
       put("device_label", currentDeviceLabel())
     }
     val response: MobileAuthResponse = executeJsonPost("/api/register_or_login_user_account.php", body, requireAuth = false)
-    persistTokenPair(response.mobileTokens)
+    persistRequiredTokenPair(response.mobileTokens)
+    return response
+  }
+
+  suspend fun deleteUserAccount(
+    confirmationText: String,
+    currentPassword: String,
+  ): GenericActionMessageResponse {
+    val body = buildJsonObject {
+      put("confirmation_text", confirmationText.trim())
+      if (currentPassword.isNotEmpty()) {
+        put("current_password", currentPassword)
+      }
+    }
+    val response: GenericActionMessageResponse = executeJsonPost("/api/delete_user_account.php", body, requireAuth = true)
+    clearInMemoryTokens()
+    sessionStorage.clearAuthTokens()
     return response
   }
 
@@ -155,7 +191,21 @@ class PaCheckBackendApiClient(
       put("latitude", latitude)
       put("longitude", longitude)
     }
-    return executeJsonPost("/api/resolve_and_validate_custom_pin.php", body, requireAuth = true)
+    // Backend returns HTTP 403 with restricted_zone_bounds JSON when a tapped pin falls inside a restricted/private zone.
+    val rawJson = executeWithSingleRefreshRetry(
+      requireAuth = true,
+      acceptedNon2xxStatuses = setOf(403),
+    ) { activeToken ->
+      val builder = Request.Builder()
+        .url("$baseUrl/api/resolve_and_validate_custom_pin.php")
+        .header("Accept", "application/json")
+        .post(body.toString().toRequestBody(jsonMediaType))
+      if (activeToken.isNotEmpty()) {
+        builder.header("Authorization", "Bearer $activeToken")
+      }
+      builder.build()
+    }
+    return decodeJsonOrThrow(rawJson)
   }
 
   suspend fun requestCappedDirectionsRoute(
@@ -181,8 +231,12 @@ class PaCheckBackendApiClient(
     customLongitude: Double?,
     reconTag: String,
     requesterNote: String,
+    parentRequestId: Int? = null,
   ): CreateCheckResponse {
     val body = buildJsonObject {
+      if (parentRequestId != null && parentRequestId > 0) {
+        put("parent_request_id", parentRequestId)
+      }
       if (pointOfInterestId != null && pointOfInterestId > 0) {
         put("point_of_interest_id", pointOfInterestId)
       } else if (customLatitude != null && customLongitude != null) {
@@ -193,6 +247,127 @@ class PaCheckBackendApiClient(
       put("requester_note", requesterNote.trim())
     }
     return executeJsonPost("/api/create_recon_request.php", body, requireAuth = true)
+  }
+
+  suspend fun cancelOpenReconRequest(reconRequestId: Int): GenericActionMessageResponse {
+    val body = buildJsonObject {
+      put("recon_request_id", reconRequestId)
+    }
+    return executeJsonPost("/api/cancel_open_recon_request.php", body, requireAuth = true)
+  }
+
+  suspend fun updatePreferredScoutRadius(radiusMeters: Int): GenericActionMessageResponse {
+    val body = buildJsonObject {
+      put("action", "update_scout_radius")
+      put("preferred_scout_radius_meters", radiusMeters)
+    }
+    return executeJsonPost("/api/update_user_profile_and_password.php", body, requireAuth = true)
+  }
+
+  suspend fun saveFavoriteLocation(
+    label: String,
+    districtLabel: String,
+    latitude: Double,
+    longitude: Double,
+    pointOfInterestId: Int?,
+  ): SavedLocationsResponse {
+    val body = buildJsonObject {
+      put("action", "save")
+      put("label", label.trim())
+      put("district_label", districtLabel.trim())
+      put("latitude", latitude)
+      put("longitude", longitude)
+      if (pointOfInterestId != null && pointOfInterestId > 0) {
+        put("point_of_interest_id", pointOfInterestId)
+      }
+    }
+    return executeJsonPost("/api/manage_saved_locations.php", body, requireAuth = true)
+  }
+
+  suspend fun deleteFavoriteLocation(savedLocationId: Int): SavedLocationsResponse {
+    val body = buildJsonObject {
+      put("action", "delete")
+      put("saved_location_id", savedLocationId)
+    }
+    return executeJsonPost("/api/manage_saved_locations.php", body, requireAuth = true)
+  }
+
+  suspend fun createTemporaryClipShareLink(
+    reconRequestId: Int,
+    expiresInMinutes: Int = 60,
+  ): TemporaryShareLinkResponse {
+    val body = buildJsonObject {
+      put("action", "create")
+      put("recon_request_id", reconRequestId)
+      put("expires_in_minutes", expiresInMinutes)
+    }
+    return executeJsonPost("/api/create_temporary_clip_share_link.php", body, requireAuth = true)
+  }
+
+  suspend fun submitRestrictedAreaAppeal(
+    latitude: Double,
+    longitude: Double,
+    locationLabel: String,
+    currentClassification: String,
+    explanation: String,
+  ): GenericActionMessageResponse {
+    val body = buildJsonObject {
+      put("latitude", latitude)
+      put("longitude", longitude)
+      put("location_label", locationLabel.trim())
+      put("current_classification", currentClassification)
+      put("requester_explanation", explanation.trim())
+    }
+    return executeJsonPost("/api/restricted_area_appeals.php", body, requireAuth = true)
+  }
+
+  suspend fun fetchLocationWeatherContext(latitude: Double, longitude: Double): WeatherContextResponse {
+    return executeJsonGet("/api/location_weather_context.php?latitude=$latitude&longitude=$longitude", requireAuth = true)
+  }
+
+  suspend fun fetchStreetCoverageAndTrends(comparePoiIds: Pair<Int, Int>? = null): StreetCoverageAndTrendsResponse {
+    val query = if (comparePoiIds != null) {
+      "?compare_poi_ids=${comparePoiIds.first},${comparePoiIds.second}"
+    } else {
+      ""
+    }
+    return executeJsonGet("/api/street_coverage_and_trends.php$query", requireAuth = true)
+  }
+
+  suspend fun fetchCommunityStreetUpdates(): CommunityStreetUpdatesResponse {
+    return executeJsonGet("/api/community_street_updates.php", requireAuth = true)
+  }
+
+  suspend fun postCommunityStreetUpdate(
+    category: String,
+    locationName: String,
+    districtLabel: String,
+    latitude: Double,
+    longitude: Double,
+    summaryNote: String,
+    pointOfInterestId: Int?,
+  ): GenericActionMessageResponse {
+    val body = buildJsonObject {
+      put("action", "create")
+      put("update_category", category)
+      put("location_name", locationName.trim())
+      put("district_label", districtLabel.trim())
+      put("latitude", latitude)
+      put("longitude", longitude)
+      put("summary_note", summaryNote.trim())
+      if (pointOfInterestId != null && pointOfInterestId > 0) {
+        put("point_of_interest_id", pointOfInterestId)
+      }
+    }
+    return executeJsonPost("/api/community_street_updates.php", body, requireAuth = true)
+  }
+
+  suspend fun reportCommunityStreetUpdate(updateId: Int): GenericActionMessageResponse {
+    val body = buildJsonObject {
+      put("action", "report")
+      put("update_id", updateId)
+    }
+    return executeJsonPost("/api/community_street_updates.php", body, requireAuth = true)
   }
 
   suspend fun pollNearbyOpenRequests(
@@ -263,7 +438,7 @@ class PaCheckBackendApiClient(
       }
       requestBuilder.build()
     }
-    jsonParser.decodeFromString(UploadVideoResponse.serializer(), rawJson)
+    decodeJsonOrThrow(rawJson)
   }
 
   suspend fun reportUnsafeOrGuardBlock(reconRequestId: Int, reason: String): GenericActionMessageResponse {
@@ -367,6 +542,23 @@ class PaCheckBackendApiClient(
     }
   }
 
+  private suspend fun persistRequiredTokenPair(tokens: MobileAuthTokenPair?) {
+    if (tokens == null || tokens.accessToken.isEmpty() || tokens.refreshToken.isEmpty()) {
+      throw BackendApiException(500, "Sign-in response did not include mobile session tokens. Please try again.")
+    }
+    persistTokenPair(tokens)
+  }
+
+  private inline fun <reified T> decodeJsonOrThrow(rawJson: String): T {
+    return try {
+      jsonParser.decodeFromString(rawJson)
+    } catch (_: SerializationException) {
+      throw BackendApiException(502, "Unexpected server response format. Please try again.")
+    } catch (_: IllegalArgumentException) {
+      throw BackendApiException(502, "Unexpected server response format. Please try again.")
+    }
+  }
+
   private suspend inline fun <reified T> executeJsonGet(path: String, requireAuth: Boolean): T {
     val rawJson = executeWithSingleRefreshRetry(requireAuth) { activeToken ->
       val builder = Request.Builder()
@@ -378,7 +570,7 @@ class PaCheckBackendApiClient(
       }
       builder.build()
     }
-    return jsonParser.decodeFromString(rawJson)
+    return decodeJsonOrThrow(rawJson)
   }
 
   private suspend inline fun <reified T> executeJsonPost(
@@ -397,23 +589,24 @@ class PaCheckBackendApiClient(
       }
       builder.build()
     }
-    return jsonParser.decodeFromString(rawJson)
+    return decodeJsonOrThrow(rawJson)
   }
 
   private suspend fun executeWithSingleRefreshRetry(
     requireAuth: Boolean,
+    acceptedNon2xxStatuses: Set<Int> = emptySet(),
     requestFactory: (activeAccessToken: String) -> Request,
   ): String = withContext(Dispatchers.IO) {
     val firstToken = if (requireAuth) cachedAccessToken else ""
     val firstAttempt = executeRawRequest(requestFactory(firstToken))
-    if (firstAttempt.statusCode in 200..299) {
+    if (firstAttempt.statusCode in 200..299 || firstAttempt.statusCode in acceptedNon2xxStatuses) {
       return@withContext firstAttempt.bodyText
     }
     if (requireAuth && firstAttempt.statusCode == 401 && cachedRefreshToken.isNotEmpty()) {
       val refreshed = tryRotateRefreshToken(failedAccessToken = firstToken)
       if (refreshed) {
         val retryAttempt = executeRawRequest(requestFactory(cachedAccessToken))
-        if (retryAttempt.statusCode in 200..299) {
+        if (retryAttempt.statusCode in 200..299 || retryAttempt.statusCode in acceptedNon2xxStatuses) {
           return@withContext retryAttempt.bodyText
         }
         throw BackendApiException(retryAttempt.statusCode, extractFriendlyErrorMessage(retryAttempt.bodyText, retryAttempt.statusCode))
@@ -441,12 +634,20 @@ class PaCheckBackendApiClient(
       .build()
 
     val result = executeRawRequest(refreshRequest)
-    if (result.statusCode !in 200..299) {
+    if (result.statusCode == 401 || result.statusCode == 403) {
       clearInMemoryTokens()
       sessionStorage.clearAuthTokens()
+      onSessionExpired?.invoke()
       return false
     }
-    val parsed = jsonParser.decodeFromString(RefreshTokenResponse.serializer(), result.bodyText)
+    if (result.statusCode !in 200..299) {
+      return false
+    }
+    val parsed = try {
+      jsonParser.decodeFromString(RefreshTokenResponse.serializer(), result.bodyText)
+    } catch (_: Exception) {
+      return false
+    }
     val rotated = parsed.mobileTokens ?: return false
     persistTokenPair(rotated)
     return true
@@ -461,7 +662,9 @@ class PaCheckBackendApiClient(
         return RawHttpResult(response.code, bodyText)
       }
     } catch (networkError: IOException) {
-      android.util.Log.w("PaCheckApi", "Request failed to ${request.url}: ${networkError.message}")
+      if (BuildConfig.IS_LOCAL_DEBUG_BUILD) {
+        android.util.Log.w("PaCheckApi", "Request failed to ${request.url.encodedPath}: ${networkError.message}")
+      }
       throw BackendApiException(0, "Cannot reach PaCheck PH right now. Check your connection and try again.")
     }
   }

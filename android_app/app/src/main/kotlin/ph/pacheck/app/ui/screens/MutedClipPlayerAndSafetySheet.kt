@@ -1,7 +1,10 @@
 package ph.pacheck.app.ui.screens
 
 import androidx.annotation.OptIn
+import android.content.Intent
 import androidx.compose.foundation.background
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.launch
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -42,7 +45,11 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.okhttp.OkHttpDataSource
@@ -59,15 +66,22 @@ fun MutedClipPlayerAndSafetySheet(
   clipRecord: RequesterCheckRecord,
   isTaglishLanguage: Boolean,
   isBusy: Boolean,
+  errorMessage: String? = null,
   apiClient: PaCheckBackendApiClient,
   onApproveClip: (Int) -> Unit,
   onReportClip: (reconRequestId: Int, reason: String) -> Unit,
   onBlockContributor: (scoutUserId: Int) -> Unit,
+  onCreateTemporaryShareUrl: suspend (reconRequestId: Int) -> String?,
   onClose: () -> Unit,
 ) {
   val context = LocalContext.current
+  val lifecycleOwner = LocalLifecycleOwner.current
+  val coroutineScope = rememberCoroutineScope()
   var showReportPicker by remember { mutableStateOf(false) }
   var showBlockConfirmation by remember { mutableStateOf(false) }
+  var isVideoBuffering by remember { mutableStateOf(true) }
+  var isCreatingShareLink by remember { mutableStateOf(false) }
+  var playbackErrorMessage by remember { mutableStateOf<String?>(null) }
 
   val exoPlayer = remember(clipRecord.reconRequestId) {
     val authHttpClient = apiClient.createAuthenticatedPlaybackHttpClient()
@@ -78,14 +92,40 @@ fun MutedClipPlayerAndSafetySheet(
       .apply {
         volume = 0f
         repeatMode = Player.REPEAT_MODE_ONE
+        addListener(
+          object : Player.Listener {
+            override fun onPlaybackStateChanged(playbackState: Int) {
+              isVideoBuffering = playbackState == Player.STATE_BUFFERING
+              if (playbackState == Player.STATE_READY) {
+                playbackErrorMessage = null
+              }
+            }
+
+            override fun onPlayerError(error: PlaybackException) {
+              isVideoBuffering = false
+              playbackErrorMessage = "Could not load this silent clip. Check your connection and tap Retry."
+            }
+          },
+        )
         setMediaItem(MediaItem.fromUri(apiClient.buildClipStreamUrl(clipRecord.reconRequestId)))
         prepare()
         playWhenReady = true
       }
   }
 
-  DisposableEffect(exoPlayer) {
-    onDispose { exoPlayer.release() }
+  DisposableEffect(exoPlayer, lifecycleOwner) {
+    val lifecycleObserver = LifecycleEventObserver { _, event ->
+      when (event) {
+        Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> exoPlayer.pause()
+        Lifecycle.Event.ON_RESUME -> if (playbackErrorMessage == null) exoPlayer.play()
+        else -> Unit
+      }
+    }
+    lifecycleOwner.lifecycle.addObserver(lifecycleObserver)
+    onDispose {
+      lifecycleOwner.lifecycle.removeObserver(lifecycleObserver)
+      exoPlayer.release()
+    }
   }
 
   if (showReportPicker) {
@@ -162,6 +202,41 @@ fun MutedClipPlayerAndSafetySheet(
       },
     )
 
+    if (isVideoBuffering && playbackErrorMessage == null) {
+      androidx.compose.material3.CircularProgressIndicator(
+        modifier = Modifier.align(Alignment.Center),
+        color = Color(0xFF34D399),
+      )
+    }
+
+    if (playbackErrorMessage != null) {
+      Surface(
+        color = Color(0xE6111513),
+        shape = RoundedCornerShape(16.dp),
+        modifier = Modifier
+          .align(Alignment.Center)
+          .padding(24.dp),
+      ) {
+        Column(
+          modifier = Modifier.padding(18.dp),
+          horizontalAlignment = Alignment.CenterHorizontally,
+          verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+          Text(playbackErrorMessage ?: "", color = Color.White, style = MaterialTheme.typography.bodyMedium)
+          Button(
+            onClick = {
+              playbackErrorMessage = null
+              isVideoBuffering = true
+              exoPlayer.prepare()
+              exoPlayer.playWhenReady = true
+            },
+          ) {
+            Text("Retry Playback")
+          }
+        }
+      }
+    }
+
     // Top metadata overlay
     Row(
       verticalAlignment = Alignment.CenterVertically,
@@ -179,7 +254,14 @@ fun MutedClipPlayerAndSafetySheet(
           Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             Icon(Icons.AutoMirrored.Filled.VolumeOff, contentDescription = "Muted", tint = Color(0xFFA7F3D0), modifier = Modifier.size(14.dp))
             Text(
-              text = "${PaCheckDomainHelpers.formatCheckCategoryLabel(clipRecord.reconTag, isTaglishLanguage)} • Auto-deletes after 24h",
+              text = buildString {
+                append(PaCheckDomainHelpers.formatCheckCategoryLabel(clipRecord.reconTag, isTaglishLanguage))
+                val freshnessLabel = clipRecord.freshness?.freshnessLabel.orEmpty()
+                if (freshnessLabel.isNotBlank()) append(" • $freshnessLabel")
+                val dist = clipRecord.freshness?.recordingDistanceMeters
+                if (dist != null) append(" • ${dist}m from pin")
+                append(" • Auto-deletes 24h")
+              },
               style = MaterialTheme.typography.bodySmall,
               color = Color(0xFFD4DFD9),
             )
@@ -206,6 +288,20 @@ fun MutedClipPlayerAndSafetySheet(
         modifier = Modifier.padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
       ) {
+        if (!errorMessage.isNullOrBlank()) {
+          Surface(
+            color = Color(0xDDC81E1E),
+            shape = RoundedCornerShape(12.dp),
+            modifier = Modifier.fillMaxWidth(),
+          ) {
+            Text(
+              text = errorMessage,
+              style = MaterialTheme.typography.bodySmall,
+              color = Color.White,
+              modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+            )
+          }
+        }
         if (!clipRecord.scoutQuickVerdict.isNullOrBlank()) {
           Text(
             text = "Scout update: ${clipRecord.scoutQuickVerdict}",
@@ -239,7 +335,7 @@ fun MutedClipPlayerAndSafetySheet(
           modifier = Modifier.fillMaxWidth(),
           horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-          if (clipRecord.requestStatus == "submitted") {
+          if (clipRecord.requestStatus == "submitted" || clipRecord.requestStatus == "approved") {
             OutlinedButton(
               onClick = { showReportPicker = true },
               enabled = !isBusy,
@@ -261,6 +357,36 @@ fun MutedClipPlayerAndSafetySheet(
               Text("Block Scout", color = Color(0xFFFCA5A5))
             }
           }
+        }
+
+        OutlinedButton(
+          onClick = {
+            if (isCreatingShareLink) return@OutlinedButton
+            coroutineScope.launch {
+              isCreatingShareLink = true
+              try {
+                val shareUrl = onCreateTemporaryShareUrl(clipRecord.reconRequestId) ?: return@launch
+                val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                  type = "text/plain"
+                  putExtra(Intent.EXTRA_SUBJECT, "PaCheck PH Street Clip — ${clipRecord.locationName}")
+                  putExtra(
+                    Intent.EXTRA_TEXT,
+                    "Temporary private PaCheck PH blurred clip for ${clipRecord.locationName} (expires in 60 min): $shareUrl",
+                  )
+                }
+                runCatching { context.startActivity(Intent.createChooser(shareIntent, "Share temporary clip link")) }
+              } finally {
+                isCreatingShareLink = false
+              }
+            }
+          },
+          enabled = !isBusy && !isCreatingShareLink,
+          modifier = Modifier.fillMaxWidth(),
+        ) {
+          Text(
+            if (isCreatingShareLink) "Creating temporary share link..." else "Share Temporary Private Link (60m)",
+            color = Color(0xFFA7F3D0),
+          )
         }
       }
     }

@@ -63,6 +63,7 @@ data class UserAccountSnapshot(
   @SerialName("total_approved_clips") val totalApprovedClips: Int = 0,
   @SerialName("is_scout_on_duty") val isScoutOnDuty: Boolean = false,
   @SerialName("share_coarse_heat_presence") val shareCoarseHeatPresence: Boolean = true,
+  @SerialName("preferred_scout_radius_meters") val preferredScoutRadiusMeters: Int = 500,
   @SerialName("mobile_verified_at") val mobileVerifiedAt: String? = null,
   @SerialName("is_admin") val isAdmin: Boolean = false,
   @SerialName("created_at") val createdAt: String? = null,
@@ -76,9 +77,172 @@ data class AvailableVoucherCatalogItem(
 )
 
 @Serializable
+data class RequestTimelineStage(
+  val stage: String = "",
+  val label: String = "",
+  val timestamp: String = "",
+)
+
+@Serializable
+data class ClipFreshnessMetadata(
+  @SerialName("minutes_since_recorded") val minutesSinceRecorded: Int? = null,
+  @SerialName("freshness_label") val freshnessLabel: String = "",
+  @SerialName("freshness_tier") val freshnessTier: String = "none",
+  @SerialName("recording_distance_meters") val recordingDistanceMeters: Int? = null,
+  @SerialName("location_verification_state") val locationVerificationState: String = "pending",
+)
+
+@Serializable
+data class ScoutReputationSummary(
+  @SerialName("tier_label") val tierLabel: String = "New Scout",
+  @SerialName("reliability_percent") val reliabilityPercent: Int = 100,
+  @SerialName("total_approved_clips") val totalApprovedClips: Int = 0,
+  @SerialName("approved_streak_count") val approvedStreakCount: Int = 0,
+  @SerialName("clips_completed_today") val clipsCompletedToday: Int = 0,
+  @SerialName("is_mobile_verified") val isMobileVerified: Boolean = false,
+  val badges: List<String> = emptyList(),
+)
+
+@Serializable
+data class PrepaidLoadCatalogItem(
+  @SerialName("reward_label") val rewardLabel: String = "",
+  @SerialName("point_cost") val pointCost: Int = 0,
+  @SerialName("redemption_type") val redemptionType: String = "prepaid_mobile_load",
+)
+
+@Serializable
+data class SavedUserLocation(
+  @SerialName("saved_location_id") val savedLocationId: Int = 0,
+  val label: String = "",
+  @SerialName("district_label") val districtLabel: String = "Philippines",
+  val latitude: Double = 0.0,
+  val longitude: Double = 0.0,
+  @SerialName("point_of_interest_id") val pointOfInterestId: Int? = null,
+  @SerialName("created_at") val createdAt: String = "",
+)
+
+@Serializable
+data class SavedLocationsResponse(
+  val status: String = "",
+  @SerialName("saved_locations") val savedLocations: List<SavedUserLocation> = emptyList(),
+  val message: String? = null,
+)
+
+@Serializable
+data class NearbyAlternativeSpot(
+  @SerialName("point_of_interest_id") val pointOfInterestId: Int = 0,
+  @SerialName("location_name") val locationName: String = "",
+  @SerialName("district_label") val districtLabel: String = "",
+  val latitude: Double = 0.0,
+  val longitude: Double = 0.0,
+  @SerialName("distance_from_requested_meters") val distanceFromRequestedMeters: Int = 0,
+  @SerialName("nearby_scout_count") val nearbyScoutCount: Int = 0,
+  val notice: String = "",
+)
+
+@Serializable
+data class TemporaryShareLinkResponse(
+  val status: String = "",
+  @SerialName("recon_request_id") val reconRequestId: Int = 0,
+  @SerialName("share_url") val shareUrl: String = "",
+  @SerialName("expires_at") val expiresAt: String = "",
+  val message: String? = null,
+)
+
+@Serializable
+data class WeatherContextResponse(
+  @SerialName("weather_available") val weatherAvailable: Boolean = false,
+  val provider: String = "open_meteo",
+  @SerialName("is_external_weather_data") val isExternalWeatherData: Boolean = true,
+  @SerialName("temperature_c") val temperatureC: Double? = null,
+  @SerialName("precipitation_mm") val precipitationMm: Double? = null,
+  @SerialName("weather_label") val weatherLabel: String = "",
+  @SerialName("wind_kph") val windKph: Double? = null,
+  @SerialName("fetched_at") val fetchedAt: String = "",
+  val disclaimer: String = "",
+)
+
+@Serializable
+data class CommunityStreetUpdateRecord(
+  @SerialName("update_id") val updateId: Int = 0,
+  @SerialName("author_user_id") val authorUserId: Int = 0,
+  @SerialName("author_display_name") val authorDisplayName: String = "",
+  @SerialName("point_of_interest_id") val pointOfInterestId: Int? = null,
+  @SerialName("location_name") val locationName: String = "",
+  @SerialName("district_label") val districtLabel: String = "",
+  val latitude: Double = 0.0,
+  val longitude: Double = 0.0,
+  @SerialName("update_category") val updateCategory: String = "",
+  @SerialName("category_label") val categoryLabel: String = "",
+  @SerialName("is_accessibility_observation") val isAccessibilityObservation: Boolean = false,
+  @SerialName("is_verified_scout_video") val isVerifiedScoutVideo: Boolean = false,
+  @SerialName("summary_note") val summaryNote: String = "",
+  @SerialName("created_at") val createdAt: String = "",
+  @SerialName("expires_at") val expiresAt: String = "",
+)
+
+@Serializable
+data class CommunityStreetUpdatesResponse(
+  @SerialName("community_updates") val communityUpdates: List<CommunityStreetUpdateRecord> = emptyList(),
+  @SerialName("feed_disclaimer") val feedDisclaimer: String = "",
+)
+
+@Serializable
+data class StreetCoveragePoint(
+  @SerialName("point_of_interest_id") val pointOfInterestId: Int = 0,
+  @SerialName("location_name") val locationName: String = "",
+  @SerialName("district_label") val districtLabel: String = "",
+  val latitude: Double = 0.0,
+  val longitude: Double = 0.0,
+  @SerialName("successful_checks_7d") val successfulChecks7d: Int = 0,
+  @SerialName("last_successful_check_at") val lastSuccessfulCheckAt: String? = null,
+  @SerialName("coverage_tier") val coverageTier: String = "uncovered",
+)
+
+@Serializable
+data class StreetConditionTrend(
+  @SerialName("point_of_interest_id") val pointOfInterestId: Int = 0,
+  @SerialName("location_name") val locationName: String = "",
+  @SerialName("district_label") val districtLabel: String = "",
+  @SerialName("recon_tag") val reconTag: String = "",
+  @SerialName("observed_verdict") val observedVerdict: String = "",
+  @SerialName("observation_count_7d") val observationCount7d: Int = 0,
+  @SerialName("confidence_label") val confidenceLabel: String = "",
+  @SerialName("latest_observed_at") val latestObservedAt: String = "",
+)
+
+@Serializable
+data class StreetComparisonSpot(
+  @SerialName("point_of_interest_id") val pointOfInterestId: Int = 0,
+  @SerialName("location_name") val locationName: String = "",
+  @SerialName("district_label") val districtLabel: String = "",
+  @SerialName("has_recent_clip") val hasRecentClip: Boolean = false,
+  @SerialName("latest_recon_tag") val latestReconTag: String? = null,
+  @SerialName("latest_verdict") val latestVerdict: String? = null,
+  @SerialName("recorded_at") val recordedAt: String? = null,
+  val freshness: ClipFreshnessMetadata = ClipFreshnessMetadata(),
+  @SerialName("successful_checks_7d") val successfulChecks7d: Int = 0,
+)
+
+@Serializable
+data class StreetComparisonPayload(
+  val spots: List<StreetComparisonSpot> = emptyList(),
+  @SerialName("simultaneous_disclaimer") val simultaneousDisclaimer: String = "",
+)
+
+@Serializable
+data class StreetCoverageAndTrendsResponse(
+  @SerialName("generated_at") val generatedAt: String = "",
+  @SerialName("coverage_heatmap") val coverageHeatmap: List<StreetCoveragePoint> = emptyList(),
+  @SerialName("street_condition_trends") val streetConditionTrends: List<StreetConditionTrend> = emptyList(),
+  val comparison: StreetComparisonPayload? = null,
+)
+
+@Serializable
 data class RequesterCheckRecord(
   @SerialName("recon_request_id") val reconRequestId: Int = 0,
   @SerialName("point_of_interest_id") val pointOfInterestId: Int = 0,
+  @SerialName("parent_request_id") val parentRequestId: Int? = null,
   @SerialName("claimed_by_scout_id") val claimedByScoutId: Int? = null,
   @SerialName("scout_display_name") val scoutDisplayName: String? = null,
   @SerialName("location_name") val locationName: String = "",
@@ -87,6 +251,7 @@ data class RequesterCheckRecord(
   @SerialName("requester_note") val requesterNote: String? = null,
   @SerialName("scout_quick_verdict") val scoutQuickVerdict: String? = null,
   @SerialName("request_status") val requestStatus: String = "open",
+  @SerialName("withdrawal_reason") val withdrawalReason: String? = null,
   @SerialName("ai_match_status") val aiMatchStatus: String? = null,
   @SerialName("ai_match_score") val aiMatchScore: Double? = null,
   @SerialName("ai_match_summary") val aiMatchSummary: String? = null,
@@ -95,6 +260,8 @@ data class RequesterCheckRecord(
   @SerialName("submitted_at") val submittedAt: String? = null,
   @SerialName("video_expires_at") val videoExpiresAt: String? = null,
   @SerialName("has_playable_video") val hasPlayableVideo: Int = 0,
+  @SerialName("lifecycle_timeline") val lifecycleTimeline: List<RequestTimelineStage> = emptyList(),
+  val freshness: ClipFreshnessMetadata? = null,
 )
 
 @Serializable
@@ -154,13 +321,16 @@ data class BlockedContributorRecord(
 data class AccountActivityResponse(
   val authenticated: Boolean = false,
   val user: UserAccountSnapshot? = null,
+  @SerialName("scout_reputation") val scoutReputation: ScoutReputationSummary? = null,
   @SerialName("safety_status") val safetyStatus: SafetyStatusSnapshot = SafetyStatusSnapshot(),
+  @SerialName("prepaid_load_catalog") val prepaidLoadCatalog: List<PrepaidLoadCatalogItem> = emptyList(),
   @SerialName("available_egc_catalog") val availableEgcCatalog: List<AvailableVoucherCatalogItem> = emptyList(),
   @SerialName("requester_requests") val requesterRequests: List<RequesterCheckRecord> = emptyList(),
   @SerialName("scout_assignments") val scoutAssignments: List<ScoutAssignmentRecord> = emptyList(),
   @SerialName("reward_redemptions") val rewardRedemptions: List<RewardRedemptionRecord> = emptyList(),
   @SerialName("account_ledger_entries") val accountLedgerEntries: List<AccountLedgerEntry> = emptyList(),
   @SerialName("blocked_contributors") val blockedContributors: List<BlockedContributorRecord> = emptyList(),
+  @SerialName("saved_locations") val savedLocations: List<SavedUserLocation> = emptyList(),
 )
 
 @Serializable
@@ -237,6 +407,7 @@ data class CustomPinValidationResponse(
   @SerialName("restricted_zone_kind") val restrictedZoneKind: String? = null,
   @SerialName("restricted_zone_label") val restrictedZoneLabel: String? = null,
   @SerialName("restricted_zone_bounds") val restrictedZoneBounds: List<Double>? = null,
+  @SerialName("nearby_alternative_spots") val nearbyAlternativeSpots: List<NearbyAlternativeSpot> = emptyList(),
 )
 
 @Serializable
@@ -394,6 +565,27 @@ object PaCheckDomainHelpers {
       taglishLabel = "Panahon / ilaw",
       quickVerdicts = listOf("Clear", "Raining", "Dark / Outage"),
     ),
+  )
+
+  val SCOUT_RADIUS_OPTIONS_METERS: List<Int> = listOf(200, 500, 1000)
+
+  val SAFE_WITHDRAWAL_REASONS: List<Pair<String, String>> = listOf(
+    "guard_asked_to_stop" to "Security guard asked me to stop",
+    "property_owner_objection" to "Property owner objected",
+    "unsafe_surroundings" to "Unsafe surroundings or traffic",
+    "harassment" to "Harassment or confrontational person",
+    "unsafe_weather" to "Heavy rain / unsafe weather",
+    "poor_network" to "Poor mobile signal",
+    "personal_emergency" to "Personal emergency",
+  )
+
+  val COMMUNITY_UPDATE_CATEGORIES: List<Pair<String, String>> = listOf(
+    "blocked_sidewalk" to "Blocked sidewalk (accessibility)",
+    "missing_ramp" to "Missing / blocked ramp",
+    "pedestrian_crossing" to "Pedestrian crossing condition",
+    "flooding_alert" to "Street flooding observation",
+    "roadwork_obstacle" to "Roadwork or obstacle",
+    "crowd_update" to "General public street update",
   )
 
   val DISTRICT_SHORTCUTS: List<PhilippineDistrictShortcut> = listOf(

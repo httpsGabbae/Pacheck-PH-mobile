@@ -4,10 +4,15 @@ import android.graphics.Color as AndroidColor
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.platform.LocalView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
@@ -53,8 +58,9 @@ class PaCheckMobileActivity : ComponentActivity() {
 private fun PaCheckMobileAppRoot(stateStore: PaCheckAppStateStore = viewModel()) {
   val uiState by stateStore.uiState.collectAsStateWithLifecycle()
   val hostActivity = LocalView.current.context as? ComponentActivity
+  val lifecycleOwner = LocalLifecycleOwner.current
 
-  SideEffect {
+  LaunchedEffect(uiState.isDarkTheme) {
     hostActivity?.enableEdgeToEdge(
       statusBarStyle = if (uiState.isDarkTheme) {
         SystemBarStyle.dark(AndroidColor.TRANSPARENT)
@@ -67,6 +73,50 @@ private fun PaCheckMobileAppRoot(stateStore: PaCheckAppStateStore = viewModel())
         SystemBarStyle.light(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT)
       },
     )
+  }
+
+  DisposableEffect(lifecycleOwner) {
+    val observer = LifecycleEventObserver { _, event ->
+      when (event) {
+        Lifecycle.Event.ON_STOP -> stateStore.pauseForegroundRadarForBackground()
+        Lifecycle.Event.ON_START -> stateStore.resumeForegroundRadarIfOnDuty()
+        else -> Unit
+      }
+    }
+    lifecycleOwner.lifecycle.addObserver(observer)
+    onDispose {
+      lifecycleOwner.lifecycle.removeObserver(observer)
+      stateStore.pauseForegroundRadarForBackground()
+    }
+  }
+
+  BackHandler(
+    enabled = !uiState.isAuthenticated && uiState.activeOtpChallenge != null,
+  ) {
+    stateStore.resetOtpChallenge()
+  }
+
+  BackHandler(enabled = uiState.activeCameraTarget != null) {
+    if (!uiState.isBusy) {
+      stateStore.closeCameraStudio()
+    }
+  }
+
+  BackHandler(enabled = uiState.activeClipReviewRequest != null) {
+    stateStore.closeClipReview()
+  }
+
+  BackHandler(
+    enabled = uiState.isAuthenticated
+      && uiState.activeCameraTarget == null
+      && uiState.activeClipReviewRequest == null
+      && (uiState.selectedSpot != null || uiState.activeTab != MainNavTab.CHECK),
+  ) {
+    if (uiState.selectedSpot != null) {
+      stateStore.clearSelectedSpot()
+    } else {
+      stateStore.selectMainTab(MainNavTab.CHECK)
+    }
   }
 
   PaCheckMaterialTheme(isDarkTheme = uiState.isDarkTheme) {
@@ -107,10 +157,12 @@ private fun PaCheckMobileAppRoot(stateStore: PaCheckAppStateStore = viewModel())
           clipRecord = clip,
           isTaglishLanguage = uiState.isTaglishLanguage,
           isBusy = uiState.isBusy,
+          errorMessage = uiState.errorBannerMessage,
           apiClient = stateStore.apiClient,
           onApproveClip = stateStore::approveReviewedClip,
           onReportClip = stateStore::disputeReviewedClip,
           onBlockContributor = { scoutId -> stateStore.blockContributor(scoutId) },
+          onCreateTemporaryShareUrl = stateStore::createTemporaryClipShareUrl,
           onClose = stateStore::closeClipReview,
         )
       }
@@ -157,13 +209,27 @@ private fun PaCheckMobileAppRoot(stateStore: PaCheckAppStateStore = viewModel())
                 uiState = uiState,
                 onSearchQueryChange = stateStore::updateSearchQuery,
                 onToggleSatellite = stateStore::toggleSatelliteMap,
+                onToggleHeatLayer = stateStore::toggleHeatZonesLayer,
+                onToggleRestrictedLayer = stateStore::toggleRestrictedZonesLayer,
                 onRefreshMap = { stateStore.refreshWorkspaceData() },
                 onSelectPoi = stateStore::selectApprovedSpot,
+                onSelectSavedLocation = stateStore::selectSavedLocation,
+                onSaveSelectedSpot = stateStore::saveSelectedSpotAsFavorite,
+                onDeleteSavedLocation = stateStore::deleteSavedLocation,
                 onClearSelectedSpot = stateStore::clearSelectedSpot,
                 onTapMapCoordinate = stateStore::validateMapTapPin,
+                onSubmitRestrictedAppeal = stateStore::submitRestrictedAreaAppeal,
+                onDismissRestrictedAppeal = stateStore::clearRejectedPinAppealContext,
                 onFlyToDistrict = stateStore::flyToDistrictCoordinate,
+                onCameraFlyConsumed = stateStore::consumeCameraFlyToTarget,
                 onLoadDirections = stateStore::loadDirectionsToSelectedSpot,
+                onAcceptLocationDisclosure = stateStore::acceptForegroundLocationDisclosure,
                 onSubmitCheckRequest = stateStore::submitLiveCheckRequest,
+                onCancelOpenCheck = stateStore::cancelOpenCheckRequest,
+                onRequestSecondAngle = stateStore::requestSecondViewingAngle,
+                onCompareTwoSpots = stateStore::compareTwoSpots,
+                onPostCommunityUpdate = stateStore::postCommunityStreetUpdate,
+                onReportCommunityUpdate = stateStore::reportCommunityStreetUpdate,
                 onOpenClipReview = stateStore::openClipReview,
               )
 
@@ -171,9 +237,12 @@ private fun PaCheckMobileAppRoot(stateStore: PaCheckAppStateStore = viewModel())
                 uiState = uiState,
                 onAcceptLocationDisclosure = stateStore::acceptForegroundLocationDisclosure,
                 onToggleScoutDuty = stateStore::setScoutOnDuty,
+                onSelectRadarRadius = stateStore::updateScoutRadarRadius,
                 onClaimRequest = stateStore::claimNearbyCheck,
                 onStartCameraRecording = stateStore::openCameraStudioForAssignment,
-                onGuardAskedToStop = stateStore::reportGuardAskedToStop,
+                onSafeWithdraw = stateStore::reportGuardAskedToStop,
+                onRetryPendingUpload = stateStore::retryPendingClipUpload,
+                onDiscardPendingUpload = stateStore::discardPendingClipUpload,
               )
 
               MainNavTab.REWARDS -> RewardsAndPassesWalletScreen(
@@ -192,6 +261,7 @@ private fun PaCheckMobileAppRoot(stateStore: PaCheckAppStateStore = viewModel())
                 onChangePassword = stateStore::changePassword,
                 onSuggestOutdoorSpot = stateStore::suggestPermanentOutdoorSpot,
                 onUnblockContributor = stateStore::unblockContributor,
+                onDeleteAccount = stateStore::deleteAccount,
                 onSignOut = stateStore::signOut,
               )
             }

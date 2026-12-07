@@ -8,6 +8,7 @@ import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.core.CameraSelector
@@ -142,29 +143,64 @@ fun SilentThreeSecondCameraScreen(
   var recordingStartedAtMs by remember { mutableStateOf(0L) }
   var activeRecording by remember { mutableStateOf<Recording?>(null) }
   var boundVideoCapture by remember { mutableStateOf<VideoCapture<Recorder>?>(null) }
+  var boundCameraProvider by remember { mutableStateOf<ProcessCameraProvider?>(null) }
+  var abortedByGuardOrClose by remember { mutableStateOf(false) }
+  var isCameraScreenDisposed by remember { mutableStateOf(false) }
 
-  // Track subtle phone pan rotation via gyroscope/rotation vector while recording.
+  // Prevent accidental Back presses from interrupting recording, on-device face blur, or upload.
+  BackHandler(enabled = isRecording || isBakingBlur || isUploading) {}
+
+  // Track subtle phone pan rotation via gyroscope/rotation vector (with accelerometer+magnetometer fallback for budget PH devices).
   DisposableEffect(isRecording) {
     if (!isRecording) {
       onDispose { }
     } else {
       val sensorManager = context.getSystemService(Context.SENSOR_SERVICE) as SensorManager
       val rotationSensor = sensorManager.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR)
+      val accelerometerSensor = if (rotationSensor == null) sensorManager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER) else null
+      val magnetometerSensor = if (rotationSensor == null) sensorManager.getDefaultSensor(Sensor.TYPE_MAGNETIC_FIELD) else null
       var baselineAzimuthDeg: Float? = null
       var maxDeltaDeg = 0f
       val rotationMatrix = FloatArray(9)
       val orientationAngles = FloatArray(3)
+      var latestGravity: FloatArray? = null
+      var latestGeomagnetic: FloatArray? = null
+
+      val recordAzimuthDelta = { azimuthDeg: Float ->
+        val base = baselineAzimuthDeg ?: azimuthDeg.also { baselineAzimuthDeg = it }
+        val delta = abs(azimuthDeg - base).let { raw -> if (raw > 180f) 360f - raw else raw }
+        if (delta > maxDeltaDeg) {
+          maxDeltaDeg = delta
+          recordedHeadingDeltaDegrees = maxDeltaDeg.roundToInt()
+        }
+      }
 
       val listener = object : SensorEventListener {
         override fun onSensorChanged(event: SensorEvent) {
-          SensorManager.getRotationMatrixFromVector(rotationMatrix, event.values)
-          SensorManager.getOrientation(rotationMatrix, orientationAngles)
-          val azimuthDeg = Math.toDegrees(orientationAngles[0].toDouble()).toFloat()
-          val base = baselineAzimuthDeg ?: azimuthDeg.also { baselineAzimuthDeg = it }
-          val delta = abs(azimuthDeg - base).let { raw -> if (raw > 180f) 360f - raw else raw }
-          if (delta > maxDeltaDeg) {
-            maxDeltaDeg = delta
-            recordedHeadingDeltaDegrees = maxDeltaDeg.roundToInt()
+          when (event.sensor.type) {
+            Sensor.TYPE_ROTATION_VECTOR -> {
+              SensorManager.getRotationMatrixFromVector(rotationMatrix, event.values)
+              SensorManager.getOrientation(rotationMatrix, orientationAngles)
+              recordAzimuthDelta(Math.toDegrees(orientationAngles[0].toDouble()).toFloat())
+            }
+            Sensor.TYPE_ACCELEROMETER -> {
+              latestGravity = event.values.clone()
+              val gravity = latestGravity
+              val magnetic = latestGeomagnetic
+              if (gravity != null && magnetic != null && SensorManager.getRotationMatrix(rotationMatrix, null, gravity, magnetic)) {
+                SensorManager.getOrientation(rotationMatrix, orientationAngles)
+                recordAzimuthDelta(Math.toDegrees(orientationAngles[0].toDouble()).toFloat())
+              }
+            }
+            Sensor.TYPE_MAGNETIC_FIELD -> {
+              latestGeomagnetic = event.values.clone()
+              val gravity = latestGravity
+              val magnetic = latestGeomagnetic
+              if (gravity != null && magnetic != null && SensorManager.getRotationMatrix(rotationMatrix, null, gravity, magnetic)) {
+                SensorManager.getOrientation(rotationMatrix, orientationAngles)
+                recordAzimuthDelta(Math.toDegrees(orientationAngles[0].toDouble()).toFloat())
+              }
+            }
           }
         }
         override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
@@ -172,11 +208,16 @@ fun SilentThreeSecondCameraScreen(
 
       if (rotationSensor != null) {
         sensorManager.registerListener(listener, rotationSensor, SensorManager.SENSOR_DELAY_UI)
+      } else {
+        if (accelerometerSensor != null) {
+          sensorManager.registerListener(listener, accelerometerSensor, SensorManager.SENSOR_DELAY_UI)
+        }
+        if (magnetometerSensor != null) {
+          sensorManager.registerListener(listener, magnetometerSensor, SensorManager.SENSOR_DELAY_UI)
+        }
       }
       onDispose {
-        if (rotationSensor != null) {
-          sensorManager.unregisterListener(listener)
-        }
+        sensorManager.unregisterListener(listener)
       }
     }
   }
@@ -224,8 +265,13 @@ fun SilentThreeSecondCameraScreen(
 
     DisposableEffect(Unit) {
       onDispose {
-        activeRecording?.stop()
-        faceDetector.close()
+        isCameraScreenDisposed = true
+        abortedByGuardOrClose = true
+        runCatching { activeRecording?.stop() }
+        runCatching { boundCameraProvider?.unbindAll() }
+        boundCameraProvider = null
+        boundVideoCapture = null
+        runCatching { faceDetector.close() }
         analyzerExecutor.shutdown()
       }
     }
@@ -238,8 +284,10 @@ fun SilentThreeSecondCameraScreen(
         }
         val cameraProviderFuture = ProcessCameraProvider.getInstance(ctx)
         cameraProviderFuture.addListener({
+          if (isCameraScreenDisposed) return@addListener
           try {
             val cameraProvider = cameraProviderFuture.get()
+            boundCameraProvider = cameraProvider
             val preview = Preview.Builder().build().also {
               it.surfaceProvider = previewView.surfaceProvider
             }
@@ -269,7 +317,12 @@ fun SilentThreeSecondCameraScreen(
                   index += sampleStep
                 }
                 val avgLuma = if (sampleCount > 0) totalLuma / sampleCount else 128L
-                isLensTooDark = avgLuma < 18L
+                val darkDetected = avgLuma < 18L
+                ContextCompat.getMainExecutor(ctx).execute {
+                  if (!isCameraScreenDisposed && isLensTooDark != darkDetected) {
+                    isLensTooDark = darkDetected
+                  }
+                }
 
                 val rotation = imageProxy.imageInfo.rotationDegrees
                 val inputImage = InputImage.fromMediaImage(mediaImage, rotation)
@@ -447,6 +500,11 @@ fun SilentThreeSecondCameraScreen(
           Button(
             onClick = {
               val capture = boundVideoCapture ?: return@Button
+              if (context.cacheDir.usableSpace < 25L * 1024L * 1024L) {
+                cameraErrorMessage = "Low phone storage (need at least 25 MB free) before recording."
+                return@Button
+              }
+              abortedByGuardOrClose = false
               cameraErrorMessage = null
               recordedFaceTimeline.clear()
               recordedHeadingDeltaDegrees = 0
@@ -464,6 +522,10 @@ fun SilentThreeSecondCameraScreen(
                   if (event is VideoRecordEvent.Finalize) {
                     isRecording = false
                     activeRecording = null
+                    if (abortedByGuardOrClose) {
+                      rawFile.delete()
+                      return@start
+                    }
                     if (event.hasError()) {
                       rawFile.delete()
                       cameraErrorMessage = "Recording did not finish cleanly. Please try again."
@@ -476,6 +538,10 @@ fun SilentThreeSecondCameraScreen(
                             liveDetectedTimeline = recordedFaceTimeline.toList(),
                           )
                           isBakingBlur = false
+                          if (abortedByGuardOrClose) {
+                            bakedMp4.delete()
+                            return@launch
+                          }
                           onUploadReadyBlurredMp4(recordedHeadingDeltaDegrees, selectedQuickVerdict, bakedMp4)
                         } catch (exportErr: Exception) {
                           isBakingBlur = false
@@ -513,7 +579,10 @@ fun SilentThreeSecondCameraScreen(
 
         OutlinedButton(
           onClick = {
-            activeRecording?.stop()
+            abortedByGuardOrClose = true
+            isRecording = false
+            runCatching { activeRecording?.stop() }
+            activeRecording = null
             onGuardAskedToStop()
           },
           enabled = !isUploading,

@@ -13,6 +13,7 @@ import com.google.crypto.tink.aead.AeadConfig
 import com.google.crypto.tink.integration.android.AndroidKeysetManager
 import kotlinx.coroutines.flow.first
 import java.nio.charset.StandardCharsets
+import java.security.KeyStore
 
 private val Context.pacheckSecurePreferencesStore by preferencesDataStore(name = "pacheck_encrypted_session_store")
 
@@ -45,7 +46,14 @@ class EncryptedMobileSessionStorage(private val applicationContext: Context) {
     return try {
       buildKeysetManager().keysetHandle.getPrimitive(RegistryConfiguration.get(), Aead::class.java)
     } catch (_: Exception) {
-      applicationContext.getSharedPreferences(TINK_KEYSET_PREFS_NAME, Context.MODE_PRIVATE).edit().clear().apply()
+      applicationContext.getSharedPreferences(TINK_KEYSET_PREFS_NAME, Context.MODE_PRIVATE).edit().clear().commit()
+      runCatching {
+        val keyStore = KeyStore.getInstance("AndroidKeyStore")
+        keyStore.load(null)
+        if (keyStore.containsAlias(MASTER_KEY_ALIAS)) {
+          keyStore.deleteEntry(MASTER_KEY_ALIAS)
+        }
+      }
       buildKeysetManager().keysetHandle.getPrimitive(RegistryConfiguration.get(), Aead::class.java)
     }
   }
@@ -54,7 +62,7 @@ class EncryptedMobileSessionStorage(private val applicationContext: Context) {
     return AndroidKeysetManager.Builder()
       .withSharedPref(applicationContext, TINK_KEYSET_NAME, TINK_KEYSET_PREFS_NAME)
       .withKeyTemplate(KeyTemplates.get("AES256_GCM"))
-      .withMasterKeyUri("android-keystore://pacheck_ph_session_master_key")
+      .withMasterKeyUri("android-keystore://$MASTER_KEY_ALIAS")
       .build()
   }
 
@@ -123,5 +131,6 @@ class EncryptedMobileSessionStorage(private val applicationContext: Context) {
   companion object {
     private const val TINK_KEYSET_NAME = "pacheck_session_keyset"
     private const val TINK_KEYSET_PREFS_NAME = "pacheck_tink_keyset_storage"
+    private const val MASTER_KEY_ALIAS = "pacheck_ph_session_master_key"
   }
 }

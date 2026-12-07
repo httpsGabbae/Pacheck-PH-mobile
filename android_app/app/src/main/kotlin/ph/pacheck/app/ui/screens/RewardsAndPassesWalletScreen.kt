@@ -151,10 +151,13 @@ fun RewardsAndPassesWalletScreen(
       modifier = Modifier.fillMaxWidth(),
     )
 
-    listOf(
-      "Globe/Smart/DITO 50 PHP Load" to 50,
-      "Globe/Smart/DITO 100 PHP Load" to 100,
-    ).forEach { (loadLabel, pointCost) ->
+    val loadCatalog = uiState.prepaidLoadCatalog.ifEmpty {
+      listOf(
+        ph.pacheck.app.data.PrepaidLoadCatalogItem("Globe/Smart/DITO 50 PHP Load", 50, "prepaid_mobile_load"),
+        ph.pacheck.app.data.PrepaidLoadCatalogItem("Globe/Smart/DITO 100 PHP Load", 100, "prepaid_mobile_load"),
+      )
+    }
+    loadCatalog.forEach { loadItem ->
       Card(
         shape = RoundedCornerShape(14.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
@@ -165,12 +168,12 @@ fun RewardsAndPassesWalletScreen(
           modifier = Modifier.padding(14.dp),
         ) {
           Column(modifier = Modifier.weight(1f)) {
-            Text(loadLabel, style = MaterialTheme.typography.titleMedium)
-            Text("$pointCost pts • Prepaid Mobile Load", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(loadItem.rewardLabel, style = MaterialTheme.typography.titleMedium)
+            Text("${loadItem.pointCost} pts • Prepaid Mobile Load", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
           }
           Button(
-            onClick = { onRedeemReward("prepaid_mobile_load", loadLabel, recipientMobileInput) },
-            enabled = !uiState.isBusy && pointsBalance >= pointCost,
+            onClick = { onRedeemReward(loadItem.redemptionType, loadItem.rewardLabel, recipientMobileInput) },
+            enabled = !uiState.isBusy && pointsBalance >= loadItem.pointCost,
           ) {
             Text("Redeem")
           }
@@ -224,6 +227,46 @@ fun RewardsAndPassesWalletScreen(
               Text("Code: ${row.voucherCode}", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.primary)
             }
             Text("To ${row.recipientMobileNumber} • ${row.createdAt}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+          }
+        }
+      }
+    }
+
+    if (uiState.accountLedgerEntries.isNotEmpty()) {
+      Spacer(modifier = Modifier.height(6.dp))
+      Text("Earnings & Pass Ledger", style = MaterialTheme.typography.titleMedium)
+      uiState.accountLedgerEntries.take(15).forEach { entry ->
+        val deltaPrefix = if (entry.amountDelta > 0) "+" else ""
+        val unitLabel = if (entry.bucketType == "check_pass") "pass(es)" else "pts"
+        Card(
+          shape = RoundedCornerShape(14.dp),
+          colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+          modifier = Modifier.fillMaxWidth(),
+        ) {
+          Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.padding(12.dp),
+          ) {
+            Column(modifier = Modifier.weight(1f)) {
+              Text(
+                text = entry.entryType.replace('_', ' ').replaceFirstChar { it.uppercase() },
+                style = MaterialTheme.typography.titleSmall,
+              )
+              Text(
+                text = buildString {
+                  append(entry.createdAt)
+                  if (entry.relatedReconRequestId != null) append(" • Check #${entry.relatedReconRequestId}")
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+              )
+            }
+            Text(
+              text = "$deltaPrefix${entry.amountDelta} $unitLabel",
+              style = MaterialTheme.typography.labelLarge,
+              fontWeight = FontWeight.Bold,
+              color = if (entry.amountDelta >= 0) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
+            )
           }
         }
       }

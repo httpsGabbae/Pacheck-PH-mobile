@@ -13,6 +13,7 @@ import android.os.Looper
 import androidx.annotation.OptIn
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
+import androidx.media3.common.util.Size as Media3Size
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.effect.BitmapOverlay
 import androidx.media3.effect.OverlayEffect
@@ -61,6 +62,11 @@ class OnDeviceFaceBlurMp4Processor(private val context: Context) {
         faceTimeline = if (hasAnyDetectedFace) combinedTimeline else emptyList(),
       )
       outputFile
+    } catch (exportFailure: Throwable) {
+      if (outputFile.exists()) {
+        outputFile.delete()
+      }
+      throw exportFailure
     } finally {
       if (rawSilentMp4File.exists()) {
         rawSilentMp4File.delete()
@@ -79,23 +85,43 @@ class OnDeviceFaceBlurMp4Processor(private val context: Context) {
         .setPerformanceMode(FaceDetectorOptions.PERFORMANCE_MODE_FAST)
         .build(),
     )
+    var inspectedSampleFramesCount = 0
     try {
       retriever.setDataSource(videoFile.absolutePath)
-      val durationMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 3500L
-      val probeTimestampsMs = listOf(250L, durationMs / 3L, (durationMs * 2L) / 3L, (durationMs - 250L).coerceAtLeast(300L))
-      for (sampleMs in probeTimestampsMs) {
-        val frameBitmap = retriever.getFrameAtTime(sampleMs * 1000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC) ?: continue
+      val durationMs = (retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 3500L)
+        .coerceIn(1000L, 10_000L)
+      val probeTimestampsMs = mutableListOf<Long>()
+      var currentProbeMs = 150L
+      while (currentProbeMs < durationMs - 100L) {
+        probeTimestampsMs.add(currentProbeMs)
+        currentProbeMs += 300L
+      }
+      probeTimestampsMs.add((durationMs - 100L).coerceAtLeast(150L))
+
+      for (sampleMs in probeTimestampsMs.distinct()) {
+        val frameBitmap = retriever.getFrameAtTime(sampleMs * 1000L, MediaMetadataRetriever.OPTION_CLOSEST)
+          ?: retriever.getFrameAtTime(sampleMs * 1000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+          ?: continue
+        inspectedSampleFramesCount++
         val detectedBoxes = detectNormalizedFaceBoxes(detector, frameBitmap)
         frameBitmap.recycle()
         if (detectedBoxes.isNotEmpty()) {
           allSamples.add(TimestampedNormalizedFaces(elapsedMs = sampleMs, normalizedBoxes = detectedBoxes))
         }
       }
-    } catch (_: Exception) {
-      // Fall back to live CameraX detections if hardware retriever fails on a specific codec.
+    } catch (scanFailure: Exception) {
+      if (liveTimeline.isEmpty() && inspectedSampleFramesCount == 0) {
+        throw IllegalStateException(
+          "On-device face privacy scan could not inspect this recording. Clip discarded safely.",
+          scanFailure,
+        )
+      }
     } finally {
       detector.close()
       runCatching { retriever.release() }
+    }
+    if (inspectedSampleFramesCount == 0 && liveTimeline.isEmpty()) {
+      throw IllegalStateException("On-device face privacy scan could not read video frames. Clip discarded safely.")
     }
     return allSamples.sortedBy { it.elapsedMs }
   }
@@ -177,6 +203,8 @@ class OnDeviceFaceBlurMp4Processor(private val context: Context) {
     private val timeline: List<TimestampedNormalizedFaces>,
   ) : BitmapOverlay() {
 
+    private var configuredVideoWidth = 480
+    private var configuredVideoHeight = 640
     private var cachedBitmap: Bitmap? = null
     private val maskBasePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
       style = Paint.Style.FILL
@@ -187,9 +215,21 @@ class OnDeviceFaceBlurMp4Processor(private val context: Context) {
       color = Color.argb(190, 52, 66, 60)
     }
 
+    override fun configure(videoSize: Media3Size) {
+      super.configure(videoSize)
+      val nextWidth = videoSize.width.coerceAtLeast(2)
+      val nextHeight = videoSize.height.coerceAtLeast(2)
+      if (nextWidth != configuredVideoWidth || nextHeight != configuredVideoHeight) {
+        cachedBitmap?.recycle()
+        cachedBitmap = null
+        configuredVideoWidth = nextWidth
+        configuredVideoHeight = nextHeight
+      }
+    }
+
     override fun getBitmap(presentationTimeUs: Long): Bitmap {
-      val width = 480
-      val height = 640
+      val width = configuredVideoWidth
+      val height = configuredVideoHeight
       val bitmap = cachedBitmap ?: Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888).also {
         cachedBitmap = it
       }

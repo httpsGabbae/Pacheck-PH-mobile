@@ -24,6 +24,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -52,12 +53,16 @@ fun ScoutEarnRadarScreen(
   uiState: PaCheckUiState,
   onAcceptLocationDisclosure: () -> Unit,
   onToggleScoutDuty: (Boolean) -> Unit,
+  onSelectRadarRadius: (Int) -> Unit,
   onClaimRequest: (NearbyOpenReconRequest) -> Unit,
   onStartCameraRecording: (ScoutAssignmentRecord) -> Unit,
-  onGuardAskedToStop: (Int) -> Unit,
+  onSafeWithdraw: (reconRequestId: Int, reason: String) -> Unit,
+  onRetryPendingUpload: () -> Unit,
+  onDiscardPendingUpload: () -> Unit,
 ) {
   val context = LocalContext.current
   var showLocationDisclosureDialog by remember { mutableStateOf(false) }
+  var pendingWithdrawalRequestId by remember { mutableStateOf<Int?>(null) }
 
   val permissionLauncher = rememberLauncherForActivityResult(
     contract = ActivityResultContracts.RequestMultiplePermissions(),
@@ -162,14 +167,111 @@ fun ScoutEarnRadarScreen(
           )
         }
         val user = uiState.currentUser
+        val reputation = uiState.scoutReputation
         if (user != null) {
           Text(
-            text = "Approved clips: ${user.totalApprovedClips} • Streak: ${user.scoutApprovedStreakCount} (+5 bonus every 3rd clip)",
+            text = if (reputation != null) {
+              "${reputation.tierLabel} • ${reputation.reliabilityPercent}% reliability • ${reputation.clipsCompletedToday} clip(s) today"
+            } else {
+              "Approved clips: ${user.totalApprovedClips} • Streak: ${user.scoutApprovedStreakCount} (+5 bonus every 3rd clip)"
+            },
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.primary,
           )
+          if (reputation != null && reputation.badges.isNotEmpty()) {
+            Text(
+              text = "Badges: ${reputation.badges.joinToString(" • ")}",
+              style = MaterialTheme.typography.bodySmall,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+          }
+          Text(
+            text = if (uiState.isTaglishLanguage) "Layo ng request radar:" else "Preferred request radius:",
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+          Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            PaCheckDomainHelpers.SCOUT_RADIUS_OPTIONS_METERS.forEach { radiusMeters ->
+              val label = if (radiusMeters >= 1000) "1 km" else "${radiusMeters}m"
+              FilterChip(
+                selected = user.preferredScoutRadiusMeters == radiusMeters,
+                onClick = { onSelectRadarRadius(radiusMeters) },
+                enabled = !uiState.isBusy,
+                label = { Text(label) },
+              )
+            }
+          }
         }
       }
+    }
+
+    val pendingUpload = uiState.pendingRetryUpload
+    if (pendingUpload != null) {
+      Card(
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer),
+        modifier = Modifier.fillMaxWidth(),
+      ) {
+        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+          Text(
+            text = "Pending Blurred Clip Ready to Retry",
+            style = MaterialTheme.typography.titleMedium,
+            color = MaterialTheme.colorScheme.onErrorContainer,
+          )
+          Text(
+            text = "${pendingUpload.target.assignment.locationName} • ${pendingUpload.lastErrorMessage}",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onErrorContainer,
+          )
+          Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+            Button(
+              onClick = onRetryPendingUpload,
+              enabled = !uiState.isBusy,
+              modifier = Modifier.weight(1f),
+            ) {
+              Text("Retry Upload")
+            }
+            OutlinedButton(
+              onClick = onDiscardPendingUpload,
+              enabled = !uiState.isBusy,
+              modifier = Modifier.weight(1f),
+            ) {
+              Text("Discard Clip")
+            }
+          }
+        }
+      }
+    }
+
+    val withdrawTargetId = pendingWithdrawalRequestId
+    if (withdrawTargetId != null) {
+      AlertDialog(
+        onDismissRequest = { pendingWithdrawalRequestId = null },
+        title = { Text("Safe Withdrawal (Zero Penalty)") },
+        text = {
+          Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(
+              "Your safety comes first. Choose why you are withdrawing so we refund the requester safely:",
+              style = MaterialTheme.typography.bodySmall,
+            )
+            PaCheckDomainHelpers.SAFE_WITHDRAWAL_REASONS.forEach { (reasonKey, reasonLabel) ->
+              OutlinedButton(
+                onClick = {
+                  pendingWithdrawalRequestId = null
+                  onSafeWithdraw(withdrawTargetId, reasonKey)
+                },
+                modifier = Modifier.fillMaxWidth(),
+              ) {
+                Text(reasonLabel)
+              }
+            }
+          }
+        },
+        confirmButton = {},
+        dismissButton = {
+          TextButton(onClick = { pendingWithdrawalRequestId = null }) { Text("Cancel") }
+        },
+      )
     }
 
     if (!uiState.errorBannerMessage.isNullOrBlank()) {
@@ -222,11 +324,11 @@ fun ScoutEarnRadarScreen(
               Text("Open 3-Second Silent Camera")
             }
             OutlinedButton(
-              onClick = { onGuardAskedToStop(assignment.reconRequestId) },
+              onClick = { pendingWithdrawalRequestId = assignment.reconRequestId },
               enabled = !uiState.isBusy,
               modifier = Modifier.fillMaxWidth(),
             ) {
-              Text("Guard asked me to stop (no penalty)")
+              Text("Safe withdrawal / Guard asked to stop (no penalty)")
             }
           }
         }
