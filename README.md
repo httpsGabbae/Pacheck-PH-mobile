@@ -1,6 +1,26 @@
-# PaCheck PH — Android App
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/brand/pacheck_ph_logo_dark_surface.png" />
+    <source media="(prefers-color-scheme: light)" srcset="docs/brand/pacheck_ph_logo_light_surface.png" />
+    <img alt="PaCheck PH Android App" src="docs/brand/pacheck_ph_logo_light_surface.png" width="380" />
+  </picture>
+</p>
 
-**The mobile companion app for real-time, privacy-first 3-second street checks across the Philippines.**
+<p align="center">
+  <em>Real-Time, Privacy-First 3-Second Street Checks on Android.</em>
+</p>
+
+<p align="center">
+  <img alt="Project PaCheck PH" src="https://img.shields.io/badge/project-PaCheck%20PH-068457?style=flat" />
+  <img alt="Platform Android" src="https://img.shields.io/badge/platform-Android-3DDC84?style=flat&logo=android&logoColor=white" />
+  <img alt="Region Philippines" src="https://img.shields.io/badge/region-Philippines-0EA5E9?style=flat" />
+  <img alt="Camera 3s Silent On-Device Blur" src="https://img.shields.io/badge/camera-3s%20Silent%20%26%20Blurred-10B981?style=flat" />
+  <img alt="Privacy 24h Auto-Delete" src="https://img.shields.io/badge/privacy-24h%20Auto--Delete-D97706?style=flat" />
+  <img alt="Location Foreground Only" src="https://img.shields.io/badge/location-Foreground%20Only-2563EB?style=flat" />
+  <img alt="Status Beta" src="https://img.shields.io/badge/status-Beta-111827?style=flat" />
+</p>
+
+---
 
 PaCheck PH for Android brings the live Philippines street-check map, on-the-go clip unlocking, and silent 3-second Scout camera right to your phone — synced seamlessly with your PaCheck PH web account.
 
