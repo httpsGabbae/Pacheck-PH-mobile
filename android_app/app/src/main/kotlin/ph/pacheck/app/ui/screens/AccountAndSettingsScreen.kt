@@ -257,6 +257,7 @@ fun AccountAndSettingsScreen(
     Text(
       text = if (uiState.isTaglishLanguage) "Account at Settings" else "Account & Settings",
       style = MaterialTheme.typography.headlineSmall,
+      modifier = Modifier.padding(end = 56.dp),
     )
 
     if (!uiState.errorBannerMessage.isNullOrBlank()) {

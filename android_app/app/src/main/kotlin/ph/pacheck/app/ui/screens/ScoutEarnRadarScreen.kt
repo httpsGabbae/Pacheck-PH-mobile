@@ -128,6 +128,7 @@ fun ScoutEarnRadarScreen(
     Text(
       text = if (uiState.isTaglishLanguage) "Scout Radar — Kumita ng Points" else "Scout Radar — Earn Points",
       style = MaterialTheme.typography.headlineSmall,
+      modifier = Modifier.padding(end = 56.dp),
     )
 
     // On-Duty foreground radar switch card

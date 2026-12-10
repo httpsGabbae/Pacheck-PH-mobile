@@ -63,6 +63,7 @@ fun RewardsAndPassesWalletScreen(
     Text(
       text = if (uiState.isTaglishLanguage) "Passes at Scout Rewards" else "Passes & Scout Rewards",
       style = MaterialTheme.typography.headlineSmall,
+      modifier = Modifier.padding(end = 56.dp),
     )
 
     if (!uiState.errorBannerMessage.isNullOrBlank()) {
@@ -124,7 +125,7 @@ fun RewardsAndPassesWalletScreen(
           color = MaterialTheme.colorScheme.primary,
         )
         Text(
-          text = "Earn +15 points per approved street check (+5 bonus every 3-clip streak).",
+          text = "Earn +15 points per approved check and +15 points whenever another user unlocks your fresh clip (+5 bonus every 3-clip streak).",
           style = MaterialTheme.typography.bodySmall,
           color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -248,8 +249,14 @@ fun RewardsAndPassesWalletScreen(
             modifier = Modifier.padding(12.dp),
           ) {
             Column(modifier = Modifier.weight(1f)) {
+              val friendlyEntryLabel = when (entry.externalPaymentReference) {
+                "points_to_check_pass_conversion" -> "Scout Points → Check Pass"
+                "clip_unlock_purchase" -> "Clip unlocked"
+                "clip_unlock_royalty" -> "Clip unlock reward"
+                else -> entry.entryType.replace('_', ' ').replaceFirstChar { it.uppercase() }
+              }
               Text(
-                text = entry.entryType.replace('_', ' ').replaceFirstChar { it.uppercase() },
+                text = friendlyEntryLabel,
                 style = MaterialTheme.typography.titleSmall,
               )
               Text(

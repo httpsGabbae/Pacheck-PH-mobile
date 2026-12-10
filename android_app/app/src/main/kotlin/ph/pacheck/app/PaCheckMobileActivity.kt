@@ -1,21 +1,20 @@
 package ph.pacheck.app
 
+import android.Manifest
+import android.content.pm.PackageManager
 import android.graphics.Color as AndroidColor
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.ui.platform.LocalView
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleEventObserver
-import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material.icons.filled.CardGiftcard
@@ -28,20 +27,35 @@ import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import ph.pacheck.app.data.MainNavTab
 import ph.pacheck.app.data.PaCheckAppStateStore
 import ph.pacheck.app.ui.screens.AccountAndSettingsScreen
+import ph.pacheck.app.ui.screens.AutomaticForegroundLocationDisclosureDialog
+import ph.pacheck.app.ui.screens.LiveNotificationCenterSheet
 import ph.pacheck.app.ui.screens.MutedClipPlayerAndSafetySheet
 import ph.pacheck.app.ui.screens.PhilippinesLiveMapScreen
 import ph.pacheck.app.ui.screens.RewardsAndPassesWalletScreen
 import ph.pacheck.app.ui.screens.ScoutEarnRadarScreen
 import ph.pacheck.app.ui.screens.SilentThreeSecondCameraScreen
 import ph.pacheck.app.ui.screens.SmsOtpAndPasswordAuthScreen
+import ph.pacheck.app.ui.screens.TopRightNotificationBellButton
 import ph.pacheck.app.ui.theme.PaCheckMaterialTheme
 
 class PaCheckMobileActivity : ComponentActivity() {
@@ -57,8 +71,68 @@ class PaCheckMobileActivity : ComponentActivity() {
 @Composable
 private fun PaCheckMobileAppRoot(stateStore: PaCheckAppStateStore = viewModel()) {
   val uiState by stateStore.uiState.collectAsStateWithLifecycle()
+  val appContext = LocalContext.current
   val hostActivity = LocalView.current.context as? ComponentActivity
   val lifecycleOwner = LocalLifecycleOwner.current
+  var showAutoLocationDisclosure by remember { mutableStateOf(false) }
+  var hasDismissedAutoLocationPromptThisSession by remember { mutableStateOf(false) }
+  var shouldRecenterAfterPermissionGrant by remember { mutableStateOf(false) }
+
+  val autoLocationPermissionLauncher = rememberLauncherForActivityResult(
+    contract = ActivityResultContracts.RequestMultiplePermissions(),
+  ) { grants ->
+    val isLocationGranted = grants[Manifest.permission.ACCESS_FINE_LOCATION] == true ||
+      grants[Manifest.permission.ACCESS_COARSE_LOCATION] == true
+    val shouldRecenter = shouldRecenterAfterPermissionGrant
+    shouldRecenterAfterPermissionGrant = false
+    if (isLocationGranted) {
+      if (shouldRecenter) {
+        stateStore.recenterOnLiveLocation()
+      } else {
+        stateStore.startForegroundLiveLocationTracking(autoCenterOnFirstFix = true)
+      }
+    }
+  }
+
+  fun hasLocationPermission(): Boolean {
+    val hasFine = ContextCompat.checkSelfPermission(appContext, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+    val hasCoarse = ContextCompat.checkSelfPermission(appContext, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
+    return hasFine || hasCoarse
+  }
+
+  fun requestAutomaticLocationWithDisclosure(recenterAfterGrant: Boolean) {
+    if (hasLocationPermission()) {
+      if (recenterAfterGrant) {
+        stateStore.recenterOnLiveLocation()
+      } else {
+        stateStore.startForegroundLiveLocationTracking(autoCenterOnFirstFix = true)
+      }
+      return
+    }
+    shouldRecenterAfterPermissionGrant = recenterAfterGrant
+    if (!uiState.hasAcceptedLocationDisclosure) {
+      showAutoLocationDisclosure = true
+    } else {
+      autoLocationPermissionLauncher.launch(
+        arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION),
+      )
+    }
+  }
+
+  LaunchedEffect(uiState.isAuthenticated, uiState.isBootstrapping) {
+    if (uiState.isAuthenticated && !uiState.isBootstrapping) {
+      if (hasLocationPermission()) {
+        stateStore.startForegroundLiveLocationTracking(autoCenterOnFirstFix = true)
+      } else if (!uiState.hasAcceptedLocationDisclosure && !hasDismissedAutoLocationPromptThisSession) {
+        showAutoLocationDisclosure = true
+      } else if (uiState.hasAcceptedLocationDisclosure && !hasDismissedAutoLocationPromptThisSession) {
+        hasDismissedAutoLocationPromptThisSession = true
+        autoLocationPermissionLauncher.launch(
+          arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION),
+        )
+      }
+    }
+  }
 
   LaunchedEffect(uiState.isDarkTheme) {
     hostActivity?.enableEdgeToEdge(
@@ -100,6 +174,10 @@ private fun PaCheckMobileAppRoot(stateStore: PaCheckAppStateStore = viewModel())
     if (!uiState.isBusy) {
       stateStore.closeCameraStudio()
     }
+  }
+
+  BackHandler(enabled = uiState.isNotificationSheetOpen) {
+    stateStore.closeNotificationSheet()
   }
 
   BackHandler(enabled = uiState.activeClipReviewRequest != null) {
@@ -155,6 +233,7 @@ private fun PaCheckMobileAppRoot(stateStore: PaCheckAppStateStore = viewModel())
         val clip = uiState.activeClipReviewRequest!!
         MutedClipPlayerAndSafetySheet(
           clipRecord = clip,
+          isUnlockedByViewer = uiState.activeClipReviewIsUnlockedByViewer,
           isTaglishLanguage = uiState.isTaglishLanguage,
           isBusy = uiState.isBusy,
           errorMessage = uiState.errorBannerMessage,
@@ -212,6 +291,7 @@ private fun PaCheckMobileAppRoot(stateStore: PaCheckAppStateStore = viewModel())
                 onToggleHeatLayer = stateStore::toggleHeatZonesLayer,
                 onToggleRestrictedLayer = stateStore::toggleRestrictedZonesLayer,
                 onRefreshMap = { stateStore.refreshWorkspaceData() },
+                onRecenterMyLocation = { requestAutomaticLocationWithDisclosure(recenterAfterGrant = true) },
                 onSelectPoi = stateStore::selectApprovedSpot,
                 onSelectSavedLocation = stateStore::selectSavedLocation,
                 onSaveSelectedSpot = stateStore::saveSelectedSpotAsFavorite,
@@ -231,6 +311,9 @@ private fun PaCheckMobileAppRoot(stateStore: PaCheckAppStateStore = viewModel())
                 onPostCommunityUpdate = stateStore::postCommunityStreetUpdate,
                 onReportCommunityUpdate = stateStore::reportCommunityStreetUpdate,
                 onOpenClipReview = stateStore::openClipReview,
+                onUnlockFreshClip = stateStore::unlockFreshClipAndWatch,
+                onOpenFreshSightingClip = stateStore::openFreshSightingClip,
+                onOpenUnlockedClip = stateStore::openUnlockedClip,
               )
 
               MainNavTab.EARN -> ScoutEarnRadarScreen(
@@ -265,7 +348,58 @@ private fun PaCheckMobileAppRoot(stateStore: PaCheckAppStateStore = viewModel())
                 onSignOut = stateStore::signOut,
               )
             }
+
+            TopRightNotificationBellButton(
+              unreadCount = uiState.unreadNotificationCount,
+              isSheetOpen = uiState.isNotificationSheetOpen,
+              onClick = {
+                if (uiState.isNotificationSheetOpen) {
+                  stateStore.closeNotificationSheet()
+                } else {
+                  stateStore.openNotificationSheet()
+                }
+              },
+              modifier = Modifier
+                .align(Alignment.TopEnd)
+                .statusBarsPadding()
+                .padding(top = 10.dp, end = 12.dp),
+            )
           }
+        }
+
+        if (uiState.isNotificationSheetOpen) {
+          LiveNotificationCenterSheet(
+            uiState = uiState,
+            onDismiss = stateStore::closeNotificationSheet,
+            onMarkAllRead = stateStore::markAllNotificationsRead,
+            onEnableLocation = {
+              stateStore.closeNotificationSheet()
+              requestAutomaticLocationWithDisclosure(recenterAfterGrant = true)
+            },
+            onNotificationClick = { item ->
+              stateStore.handleNotificationClick(
+                item = item,
+                onRequestEnableLocation = { requestAutomaticLocationWithDisclosure(recenterAfterGrant = true) },
+              )
+            },
+          )
+        }
+
+        if (showAutoLocationDisclosure) {
+          AutomaticForegroundLocationDisclosureDialog(
+            onAccept = {
+              showAutoLocationDisclosure = false
+              hasDismissedAutoLocationPromptThisSession = true
+              stateStore.acceptForegroundLocationDisclosure()
+              autoLocationPermissionLauncher.launch(
+                arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION),
+              )
+            },
+            onDismiss = {
+              showAutoLocationDisclosure = false
+              hasDismissedAutoLocationPromptThisSession = true
+            },
+          )
         }
       }
     }

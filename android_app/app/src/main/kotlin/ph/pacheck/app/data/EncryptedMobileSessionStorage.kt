@@ -5,6 +5,7 @@ import android.util.Base64
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.google.crypto.tink.Aead
 import com.google.crypto.tink.KeyTemplates
@@ -23,6 +24,7 @@ data class StoredAppPreferences(
   val isSatelliteMap: Boolean = false,
   val hasAcceptedLocationDisclosure: Boolean = false,
   val hasAcceptedCommunityGuidelines: Boolean = false,
+  val readNotificationIds: Set<String> = emptySet(),
 )
 
 /**
@@ -38,6 +40,7 @@ class EncryptedMobileSessionStorage(private val applicationContext: Context) {
   private val satelliteMapKey = booleanPreferencesKey("is_satellite_map_default")
   private val locationDisclosureAcceptedKey = booleanPreferencesKey("location_disclosure_accepted")
   private val communityGuidelinesAcceptedKey = booleanPreferencesKey("community_guidelines_accepted")
+  private val readNotificationIdsKey = stringSetPreferencesKey("read_notification_ids")
 
   private val aeadCipher: Aead by lazy { initializeKeystoreBackedAead() }
 
@@ -115,6 +118,7 @@ class EncryptedMobileSessionStorage(private val applicationContext: Context) {
       isSatelliteMap = prefs[satelliteMapKey] ?: false,
       hasAcceptedLocationDisclosure = prefs[locationDisclosureAcceptedKey] ?: false,
       hasAcceptedCommunityGuidelines = prefs[communityGuidelinesAcceptedKey] ?: false,
+      readNotificationIds = prefs[readNotificationIdsKey].orEmpty(),
     )
   }
 
@@ -125,6 +129,7 @@ class EncryptedMobileSessionStorage(private val applicationContext: Context) {
       prefs[satelliteMapKey] = preferences.isSatelliteMap
       prefs[locationDisclosureAcceptedKey] = preferences.hasAcceptedLocationDisclosure
       prefs[communityGuidelinesAcceptedKey] = preferences.hasAcceptedCommunityGuidelines
+      prefs[readNotificationIdsKey] = preferences.readNotificationIds.take(200).toSet()
     }
   }
 

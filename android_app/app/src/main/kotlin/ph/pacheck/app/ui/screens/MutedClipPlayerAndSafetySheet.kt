@@ -64,6 +64,7 @@ import ph.pacheck.app.data.RequesterCheckRecord
 @Composable
 fun MutedClipPlayerAndSafetySheet(
   clipRecord: RequesterCheckRecord,
+  isUnlockedByViewer: Boolean = false,
   isTaglishLanguage: Boolean,
   isBusy: Boolean,
   errorMessage: String? = null,
@@ -317,7 +318,7 @@ fun MutedClipPlayerAndSafetySheet(
           )
         }
 
-        if (clipRecord.requestStatus == "submitted") {
+        if (!isUnlockedByViewer && clipRecord.requestStatus == "submitted") {
           Button(
             onClick = { onApproveClip(clipRecord.reconRequestId) },
             enabled = !isBusy,
@@ -335,7 +336,7 @@ fun MutedClipPlayerAndSafetySheet(
           modifier = Modifier.fillMaxWidth(),
           horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-          if (clipRecord.requestStatus == "submitted" || clipRecord.requestStatus == "approved") {
+          if (!isUnlockedByViewer && (clipRecord.requestStatus == "submitted" || clipRecord.requestStatus == "approved")) {
             OutlinedButton(
               onClick = { showReportPicker = true },
               enabled = !isBusy,
@@ -359,34 +360,36 @@ fun MutedClipPlayerAndSafetySheet(
           }
         }
 
-        OutlinedButton(
-          onClick = {
-            if (isCreatingShareLink) return@OutlinedButton
-            coroutineScope.launch {
-              isCreatingShareLink = true
-              try {
-                val shareUrl = onCreateTemporaryShareUrl(clipRecord.reconRequestId) ?: return@launch
-                val shareIntent = Intent(Intent.ACTION_SEND).apply {
-                  type = "text/plain"
-                  putExtra(Intent.EXTRA_SUBJECT, "PaCheck PH Street Clip — ${clipRecord.locationName}")
-                  putExtra(
-                    Intent.EXTRA_TEXT,
-                    "Temporary private PaCheck PH blurred clip for ${clipRecord.locationName} (expires in 60 min): $shareUrl",
-                  )
+        if (!isUnlockedByViewer && clipRecord.requestStatus == "approved") {
+          OutlinedButton(
+            onClick = {
+              if (isCreatingShareLink) return@OutlinedButton
+              coroutineScope.launch {
+                isCreatingShareLink = true
+                try {
+                  val shareUrl = onCreateTemporaryShareUrl(clipRecord.reconRequestId) ?: return@launch
+                  val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                    type = "text/plain"
+                    putExtra(Intent.EXTRA_SUBJECT, "PaCheck PH Street Clip — ${clipRecord.locationName}")
+                    putExtra(
+                      Intent.EXTRA_TEXT,
+                      "PaCheck PH 3s street clip for ${clipRecord.locationName} — sign in and pay 1 Check Pass within 15 minutes to unlock: $shareUrl",
+                    )
+                  }
+                  runCatching { context.startActivity(Intent.createChooser(shareIntent, "Share paid clip link")) }
+                } finally {
+                  isCreatingShareLink = false
                 }
-                runCatching { context.startActivity(Intent.createChooser(shareIntent, "Share temporary clip link")) }
-              } finally {
-                isCreatingShareLink = false
               }
-            }
-          },
-          enabled = !isBusy && !isCreatingShareLink,
-          modifier = Modifier.fillMaxWidth(),
-        ) {
-          Text(
-            if (isCreatingShareLink) "Creating temporary share link..." else "Share Temporary Private Link (60m)",
-            color = Color(0xFFA7F3D0),
-          )
+            },
+            enabled = !isBusy && !isCreatingShareLink,
+            modifier = Modifier.fillMaxWidth(),
+          ) {
+            Text(
+              if (isCreatingShareLink) "Creating paid clip link..." else "Share Clip Link (1 Pass to Unlock)",
+              color = Color(0xFFA7F3D0),
+            )
+          }
         }
       }
     }

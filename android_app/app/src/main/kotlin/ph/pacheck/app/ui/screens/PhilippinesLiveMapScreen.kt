@@ -19,6 +19,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Layers
+import androidx.compose.material.icons.filled.MyLocation
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AssistChip
@@ -51,9 +52,11 @@ import org.maplibre.android.geometry.LatLngBounds
 import org.maplibre.android.maps.MapLibreMap
 import org.maplibre.android.maps.MapView
 import org.maplibre.android.maps.Style
+import org.maplibre.android.style.expressions.Expression
 import org.maplibre.android.style.layers.CircleLayer
 import org.maplibre.android.style.layers.FillLayer
 import org.maplibre.android.style.layers.LineLayer
+import org.maplibre.android.style.layers.Property
 import org.maplibre.android.style.layers.PropertyFactory.circleColor
 import org.maplibre.android.style.layers.PropertyFactory.circleOpacity
 import org.maplibre.android.style.layers.PropertyFactory.circleRadius
@@ -64,6 +67,7 @@ import org.maplibre.android.style.layers.PropertyFactory.fillOpacity
 import org.maplibre.android.style.layers.PropertyFactory.lineColor
 import org.maplibre.android.style.layers.PropertyFactory.lineOpacity
 import org.maplibre.android.style.layers.PropertyFactory.lineWidth
+import org.maplibre.android.style.layers.PropertyFactory.visibility
 import org.maplibre.android.style.sources.GeoJsonSource
 import org.maplibre.geojson.Feature
 import org.maplibre.geojson.FeatureCollection
@@ -77,6 +81,8 @@ import ph.pacheck.app.data.PaCheckUiState
 import ph.pacheck.app.data.RejectedPinAppealContext
 import ph.pacheck.app.data.RequesterCheckRecord
 import ph.pacheck.app.data.SavedUserLocation
+import ph.pacheck.app.data.SelectedSpotSummary
+import ph.pacheck.app.data.UnlockedClipRecord
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
@@ -117,6 +123,10 @@ private const val SOURCE_RESTRICTED_ZONES = "pcph_restricted_zones_source"
 private const val SOURCE_ROUTE_LINE = "pcph_route_line_source"
 private const val SOURCE_POI_PINS = "pcph_poi_pins_source"
 private const val SOURCE_CUSTOM_PIN = "pcph_custom_pin_source"
+private const val SOURCE_USER_LOCATION = "pcph_user_location_source"
+private const val VECTOR_LAYER_PRIVATE_LANDUSE = "pcph_vector_private_landuse_layer"
+private const val VECTOR_LAYER_RESTRICTED_LANDUSE = "pcph_vector_restricted_landuse_layer"
+private const val VECTOR_LAYER_RESTRICTED_AEROWAY = "pcph_vector_restricted_aeroway_layer"
 
 private val PHILIPPINES_BOUNDS = LatLngBounds.from(21.35, 127.4, 4.45, 116.2)
 
@@ -128,6 +138,7 @@ fun PhilippinesLiveMapScreen(
   onToggleHeatLayer: (Boolean) -> Unit,
   onToggleRestrictedLayer: (Boolean) -> Unit,
   onRefreshMap: () -> Unit,
+  onRecenterMyLocation: () -> Unit,
   onSelectPoi: (ApprovedPointOfInterest) -> Unit,
   onSelectSavedLocation: (SavedUserLocation) -> Unit,
   onSaveSelectedSpot: () -> Unit,
@@ -147,6 +158,9 @@ fun PhilippinesLiveMapScreen(
   onPostCommunityUpdate: (category: String, summaryNote: String) -> Unit,
   onReportCommunityUpdate: (Int) -> Unit,
   onOpenClipReview: (RequesterCheckRecord) -> Unit,
+  onUnlockFreshClip: (Int) -> Unit,
+  onOpenFreshSightingClip: (SelectedSpotSummary) -> Unit,
+  onOpenUnlockedClip: (UnlockedClipRecord) -> Unit,
 ) {
   val context = LocalContext.current
   val lifecycleOwner = LocalLifecycleOwner.current
@@ -237,6 +251,7 @@ fun PhilippinesLiveMapScreen(
     uiState.showRestrictedZonesLayer,
     uiState.selectedSpot,
     uiState.activeDirectionsRoute,
+    uiState.latestGpsSnapshot,
   ) {
     val loadedStyle = activeMap?.style
     if (loadedStyle != null && loadedStyle.isFullyLoaded) {
@@ -295,7 +310,9 @@ fun PhilippinesLiveMapScreen(
       Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+          .fillMaxWidth()
+          .padding(end = 56.dp),
       ) {
         Surface(
           shape = RoundedCornerShape(18.dp),
@@ -312,6 +329,28 @@ fun PhilippinesLiveMapScreen(
             shape = RoundedCornerShape(18.dp),
             modifier = Modifier.fillMaxWidth(),
           )
+        }
+
+        Surface(
+          shape = CircleShape,
+          color = if (uiState.isLiveLocationTracking && uiState.latestGpsSnapshot != null) {
+            MaterialTheme.colorScheme.primaryContainer
+          } else {
+            MaterialTheme.colorScheme.surface.copy(alpha = 0.94f)
+          },
+          shadowElevation = 4.dp,
+        ) {
+          IconButton(onClick = onRecenterMyLocation) {
+            Icon(
+              Icons.Default.MyLocation,
+              contentDescription = "Center on my live location",
+              tint = if (uiState.isLiveLocationTracking && uiState.latestGpsSnapshot != null) {
+                MaterialTheme.colorScheme.primary
+              } else {
+                MaterialTheme.colorScheme.onSurface
+              },
+            )
+          }
         }
 
         if (isSatelliteAvailable) {
@@ -449,7 +488,8 @@ fun PhilippinesLiveMapScreen(
       )
     }
 
-    val readyClipCount = uiState.requesterRequests.count { it.hasPlayableVideo == 1 }
+    val readyClipCount = uiState.requesterRequests.count { it.hasPlayableVideo == 1 } +
+      uiState.unlockedClips.count { it.hasPlayableVideo == 1 }
     val sheetMaxHeight = when {
       uiState.selectedSpot != null -> 450.dp
       isSheetExpanded -> 540.dp
@@ -506,6 +546,9 @@ fun PhilippinesLiveMapScreen(
           onPostCommunityUpdate = onPostCommunityUpdate,
           onReportCommunityUpdate = onReportCommunityUpdate,
           onOpenClipReview = onOpenClipReview,
+          onUnlockFreshClip = onUnlockFreshClip,
+          onOpenFreshSightingClip = onOpenFreshSightingClip,
+          onOpenUnlockedClip = onOpenUnlockedClip,
         )
       }
     }
@@ -525,6 +568,61 @@ private fun installPaCheckOverlayLayers(style: Style) {
   ensureGeoJsonSource(SOURCE_ROUTE_LINE)
   ensureGeoJsonSource(SOURCE_POI_PINS)
   ensureGeoJsonSource(SOURCE_CUSTOM_PIN)
+  ensureGeoJsonSource(SOURCE_USER_LOCATION)
+
+  if (style.getSource("openmaptiles") != null) {
+    if (style.getLayer(VECTOR_LAYER_PRIVATE_LANDUSE) == null) {
+      style.addLayer(
+        FillLayer(VECTOR_LAYER_PRIVATE_LANDUSE, "openmaptiles")
+          .withSourceLayer("landuse")
+          .withFilter(Expression.eq(Expression.get("class"), Expression.literal("residential")))
+          .withProperties(
+            fillColor("#D97706"),
+            fillOpacity(0.18f),
+          ),
+      )
+    }
+    if (style.getLayer(VECTOR_LAYER_RESTRICTED_LANDUSE) == null) {
+      style.addLayer(
+        FillLayer(VECTOR_LAYER_RESTRICTED_LANDUSE, "openmaptiles")
+          .withSourceLayer("landuse")
+          .withFilter(
+            Expression.any(
+              Expression.eq(Expression.get("class"), Expression.literal("military")),
+              Expression.eq(Expression.get("class"), Expression.literal("school")),
+              Expression.eq(Expression.get("class"), Expression.literal("hospital")),
+              Expression.eq(Expression.get("class"), Expression.literal("cemetery")),
+              Expression.eq(Expression.get("class"), Expression.literal("kindergarten")),
+              Expression.eq(Expression.get("class"), Expression.literal("college")),
+              Expression.eq(Expression.get("class"), Expression.literal("university")),
+            ),
+          )
+          .withProperties(
+            fillColor("#C81E1E"),
+            fillOpacity(0.24f),
+          ),
+      )
+    }
+    if (style.getLayer(VECTOR_LAYER_RESTRICTED_AEROWAY) == null) {
+      style.addLayer(
+        FillLayer(VECTOR_LAYER_RESTRICTED_AEROWAY, "openmaptiles")
+          .withSourceLayer("aeroway")
+          .withFilter(
+            Expression.any(
+              Expression.eq(Expression.get("class"), Expression.literal("aerodrome")),
+              Expression.eq(Expression.get("class"), Expression.literal("runway")),
+              Expression.eq(Expression.get("class"), Expression.literal("taxiway")),
+              Expression.eq(Expression.get("class"), Expression.literal("apron")),
+              Expression.eq(Expression.get("class"), Expression.literal("helipad")),
+            ),
+          )
+          .withProperties(
+            fillColor("#C81E1E"),
+            fillOpacity(0.24f),
+          ),
+      )
+    }
+  }
 
   if (style.getLayer("pcph_heat_circle_layer") == null) {
     style.addLayer(
@@ -582,6 +680,25 @@ private fun installPaCheckOverlayLayers(style: Style) {
       ),
     )
   }
+  if (style.getLayer("pcph_user_location_halo_layer") == null) {
+    style.addLayer(
+      CircleLayer("pcph_user_location_halo_layer", SOURCE_USER_LOCATION).withProperties(
+        circleColor("#2563EB"),
+        circleOpacity(0.22f),
+        circleRadius(18f),
+      ),
+    )
+  }
+  if (style.getLayer("pcph_user_location_dot_layer") == null) {
+    style.addLayer(
+      CircleLayer("pcph_user_location_dot_layer", SOURCE_USER_LOCATION).withProperties(
+        circleColor("#2563EB"),
+        circleRadius(7.5f),
+        circleStrokeColor("#FFFFFF"),
+        circleStrokeWidth(2.5f),
+      ),
+    )
+  }
 }
 
 private fun syncPaCheckOverlayGeoJson(style: Style, uiState: PaCheckUiState) {
@@ -615,6 +732,11 @@ private fun syncPaCheckOverlayGeoJson(style: Style, uiState: PaCheckUiState) {
       }
     }
   }
+  val vectorZoneVisibility = if (uiState.showRestrictedZonesLayer) Property.VISIBLE else Property.NONE
+  style.getLayer(VECTOR_LAYER_PRIVATE_LANDUSE)?.setProperties(visibility(vectorZoneVisibility))
+  style.getLayer(VECTOR_LAYER_RESTRICTED_LANDUSE)?.setProperties(visibility(vectorZoneVisibility))
+  style.getLayer(VECTOR_LAYER_RESTRICTED_AEROWAY)?.setProperties(visibility(vectorZoneVisibility))
+
   style.getSourceAs<GeoJsonSource>(SOURCE_PRIVATE_ZONES)?.setGeoJson(FeatureCollection.fromFeatures(privateFeatures))
   style.getSourceAs<GeoJsonSource>(SOURCE_RESTRICTED_ZONES)?.setGeoJson(FeatureCollection.fromFeatures(restrictedFeatures))
 
@@ -628,16 +750,30 @@ private fun syncPaCheckOverlayGeoJson(style: Style, uiState: PaCheckUiState) {
   }
   style.getSourceAs<GeoJsonSource>(SOURCE_ROUTE_LINE)?.setGeoJson(FeatureCollection.fromFeatures(routeFeatures))
 
-  val poiFeatures = uiState.pointsOfInterest.map { spot ->
-    Feature.fromGeometry(Point.fromLngLat(spot.longitude, spot.latitude)).apply {
-      addNumberProperty("poi_id", spot.pointOfInterestId)
-      addStringProperty("location_name", spot.locationName)
+  val selectedPoiId = uiState.selectedSpot?.pointOfInterestId
+  val poiFeatures = uiState.pointsOfInterest
+    .filter { spot ->
+      spot.pointOfInterestId == selectedPoiId ||
+        spot.openRequestCount > 0 ||
+        spot.nearbyScoutCount > 0 ||
+        spot.latestSighting?.isFreshClip == true
     }
-  }
+    .map { spot ->
+      Feature.fromGeometry(Point.fromLngLat(spot.longitude, spot.latitude)).apply {
+        addNumberProperty("poi_id", spot.pointOfInterestId)
+        addStringProperty("location_name", spot.locationName)
+      }
+    }
   style.getSourceAs<GeoJsonSource>(SOURCE_POI_PINS)?.setGeoJson(FeatureCollection.fromFeatures(poiFeatures))
 
   val customPinFeatures = uiState.selectedSpot?.takeIf { it.isCustomPin }?.let { pin ->
     listOf(Feature.fromGeometry(Point.fromLngLat(pin.longitude, pin.latitude)))
   } ?: emptyList()
   style.getSourceAs<GeoJsonSource>(SOURCE_CUSTOM_PIN)?.setGeoJson(FeatureCollection.fromFeatures(customPinFeatures))
+
+  val userLocationFeatures = uiState.latestGpsSnapshot
+    ?.takeIf { ph.pacheck.app.data.LiveMobileNotificationFeedBuilder.isCoordinateInsidePhilippines(it.latitude, it.longitude) }
+    ?.let { gps -> listOf(Feature.fromGeometry(Point.fromLngLat(gps.longitude, gps.latitude))) }
+    ?: emptyList()
+  style.getSourceAs<GeoJsonSource>(SOURCE_USER_LOCATION)?.setGeoJson(FeatureCollection.fromFeatures(userLocationFeatures))
 }

@@ -7,9 +7,23 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import ph.pacheck.app.data.AccountActivityResponse
+import ph.pacheck.app.data.AccountLedgerEntry
+import ph.pacheck.app.data.ApprovedPointOfInterest
+import ph.pacheck.app.data.AvailableVoucherCatalogItem
 import ph.pacheck.app.data.CustomPinValidationResponse
+import ph.pacheck.app.data.GpsLocationFix
+import ph.pacheck.app.data.LiveMobileNotificationFeedBuilder
+import ph.pacheck.app.data.MobileNotificationAction
+import ph.pacheck.app.data.MobileNotificationFilter
 import ph.pacheck.app.data.PaCheckDomainHelpers
+import ph.pacheck.app.data.PaCheckUiState
+import ph.pacheck.app.data.RequesterCheckRecord
+import ph.pacheck.app.data.RewardRedemptionRecord
+import ph.pacheck.app.data.SafetyStatusSnapshot
+import ph.pacheck.app.data.SpotOpenTaskSummary
 import ph.pacheck.app.data.StreetCoverageAndTrendsResponse
+import ph.pacheck.app.data.UnlockFreshClipResponse
+import ph.pacheck.app.data.UserAccountSnapshot
 import ph.pacheck.app.data.extractSixDigitOtpFromSmsMessage
 import java.io.File
 
@@ -201,6 +215,205 @@ class PaCheckPolicyAndDomainInvariantTest {
     """.trimIndent()
     val parsedCompare = parser.decodeFromString(StreetCoverageAndTrendsResponse.serializer(), compareJson)
     assertEquals(2, parsedCompare.comparison?.spots?.size)
+  }
+
+  @Test
+  fun buildsLiveNotificationsForClosePinsRewardsAndSafetyWhileOffDuty() {
+    val state = PaCheckUiState(
+      isBootstrapping = false,
+      isAuthenticated = true,
+      isScoutOnDuty = false,
+      currentUser = UserAccountSnapshot(
+        userId = 7,
+        mobileNumber = "09171110001",
+        displayName = "Juan",
+        checkPassBalance = 3,
+        earnedRewardPoints = 55,
+        scoutApprovedStreakCount = 5,
+        totalApprovedClips = 5,
+        preferredScoutRadiusMeters = 500,
+      ),
+      safetyStatus = SafetyStatusSnapshot(isCurfewActive = true, curfewStartHour = 22, curfewEndHour = 5),
+      latestGpsSnapshot = GpsLocationFix(14.5547, 121.0244, 15),
+      pointsOfInterest = listOf(
+        ApprovedPointOfInterest(
+          pointOfInterestId = 1,
+          locationName = "Ayala Triangle",
+          districtLabel = "Makati",
+          latitude = 14.5555,
+          longitude = 121.0244,
+          openRequestCount = 2,
+          openRequests = listOf(
+            SpotOpenTaskSummary(reconRequestId = 101, reconTag = "street_flood_level", scoutRewardPoints = 15, isOwnRequest = false),
+            SpotOpenTaskSummary(reconRequestId = 102, reconTag = "queue_length", scoutRewardPoints = 15, isOwnRequest = true),
+          ),
+        ),
+        ApprovedPointOfInterest(
+          pointOfInterestId = 2,
+          locationName = "Cebu Pier",
+          districtLabel = "Cebu",
+          latitude = 10.3157,
+          longitude = 123.8854,
+          openRequestCount = 1,
+          openRequests = listOf(
+            SpotOpenTaskSummary(reconRequestId = 103, reconTag = "road_traffic", scoutRewardPoints = 15, isOwnRequest = false),
+          ),
+        ),
+      ),
+      requesterRequests = listOf(
+        RequesterCheckRecord(
+          reconRequestId = 201,
+          pointOfInterestId = 1,
+          locationName = "Ayala Triangle",
+          requestStatus = "submitted",
+          hasPlayableVideo = 1,
+          scoutQuickVerdict = "Short (<10)",
+        ),
+      ),
+      rewardRedemptions = listOf(
+        RewardRedemptionRecord(
+          redemptionId = 88,
+          rewardLabel = "GrabFood 50 PHP eGC",
+          pointCost = 50,
+          recipientMobileNumber = "09171110001",
+          fulfillmentStatus = "fulfilled",
+          voucherCode = "PCPH-50-OK",
+        ),
+      ),
+      availableEgcCatalog = listOf(
+        AvailableVoucherCatalogItem(rewardLabel = "Coffee 50 PHP eGC", pointCost = 50, availableCodeCount = 3),
+      ),
+      accountLedgerEntries = listOf(
+        AccountLedgerEntry(ledgerEntryId = 900, bucketType = "scout_reward_points", entryType = "scout_clip_reward", amountDelta = 15, createdAt = "2026-12-07 22:00:00"),
+      ),
+    )
+
+    val feed = LiveMobileNotificationFeedBuilder.buildFeed(state)
+    val closePins = LiveMobileNotificationFeedBuilder.filterFeed(feed, MobileNotificationFilter.CLOSE_PIN)
+    assertEquals(1, closePins.size)
+    assertEquals("close_pin:101", closePins.first().notificationId)
+
+    val rewards = LiveMobileNotificationFeedBuilder.filterFeed(feed, MobileNotificationFilter.REWARD)
+    assertTrue(rewards.any { it.notificationId == "reward_fulfilled:88" })
+    assertTrue(rewards.any { it.notificationId == "reward_ready:egc:50" })
+    assertTrue(rewards.any { it.notificationId == "reward_streak:5" })
+    assertTrue(rewards.any { it.notificationId == "ledger:900" })
+
+    val more = LiveMobileNotificationFeedBuilder.filterFeed(feed, MobileNotificationFilter.MORE)
+    assertTrue(more.any { it.notificationId == "clip_ready:201" && it.action == MobileNotificationAction.WATCH_CLIP })
+    assertTrue(more.any { it.notificationId == "safety:curfew:22_5" })
+
+    val noGpsFeed = LiveMobileNotificationFeedBuilder.buildFeed(state.copy(latestGpsSnapshot = null))
+    assertTrue(noGpsFeed.any { it.action == MobileNotificationAction.ENABLE_LOCATION })
+  }
+
+  @Test
+  fun deserializesPaidClipUnlockPayloadsAndFormatsRoyaltyNotifications() {
+    val parser = Json {
+      ignoreUnknownKeys = true
+      isLenient = true
+      coerceInputValues = true
+    }
+
+    val accountWithUnlockedJson = """
+      {
+        "authenticated": true,
+        "user": {
+          "user_id": 12,
+          "mobile_number": "09171110002",
+          "display_name": "Buyer B",
+          "check_pass_balance": 2,
+          "earned_reward_points": 30
+        },
+        "unlocked_clips": [
+          {
+            "recon_request_id": 77,
+            "point_of_interest_id": 3,
+            "claimed_by_scout_id": 5,
+            "location_name": "Mahabang Parang Road",
+            "district_label": "Binangonan",
+            "recon_tag": "store_open_status",
+            "scout_quick_verdict": "Open",
+            "request_status": "approved",
+            "unlocked_at": "2026-12-10 11:20:00",
+            "pass_cost_count": 1,
+            "has_playable_video": 1
+          }
+        ]
+      }
+    """.trimIndent()
+    val parsedAccount = parser.decodeFromString(AccountActivityResponse.serializer(), accountWithUnlockedJson)
+    assertEquals(1, parsedAccount.unlockedClips.size)
+    assertEquals("Open", parsedAccount.unlockedClips.first().scoutQuickVerdict)
+    assertEquals(1, parsedAccount.unlockedClips.first().hasPlayableVideo)
+
+    val customPinWithFreshJson = """
+      {
+        "allowed": true,
+        "latitude": 14.4648,
+        "longitude": 121.1929,
+        "location_name": "Mahabang Parang Road",
+        "district_label": "Binangonan",
+        "fresh_sighting": {
+          "recon_request_id": 77,
+          "location_name": "Mahabang Parang Road",
+          "recon_tag": "store_open_status",
+          "scout_quick_verdict": "Unlock clip to view",
+          "is_verdict_locked": true,
+          "minutes_ago": 2,
+          "can_watch_video": false,
+          "already_unlocked": false,
+          "can_unlock_for_pass": true,
+          "unlock_pass_cost": 1
+        }
+      }
+    """.trimIndent()
+    val parsedPin = parser.decodeFromString(CustomPinValidationResponse.serializer(), customPinWithFreshJson)
+    assertTrue(parsedPin.allowed)
+    assertTrue(parsedPin.freshSighting?.isVerdictLocked == true)
+    assertTrue(parsedPin.freshSighting?.canUnlockForPass == true)
+    assertFalse(parsedPin.freshSighting?.canWatchVideo == true)
+
+    val unlockResponseJson = """
+      {
+        "status": "unlocked",
+        "recon_request_id": 77,
+        "location_name": "Mahabang Parang Road",
+        "district_label": "Binangonan",
+        "recon_tag": "store_open_status",
+        "scout_quick_verdict": "Open",
+        "charged_passes": 1,
+        "scout_reward_points_awarded": 15,
+        "buyer_check_pass_balance": 2,
+        "message": "Clip unlocked for 1 Check Pass. Scout earned +15 reward points."
+      }
+    """.trimIndent()
+    val parsedUnlock = parser.decodeFromString(UnlockFreshClipResponse.serializer(), unlockResponseJson)
+    assertEquals("unlocked", parsedUnlock.status)
+    assertEquals(15, parsedUnlock.scoutRewardPointsAwarded)
+    assertEquals(2, parsedUnlock.buyerCheckPassBalance)
+
+    val scoutState = PaCheckUiState(
+      isBootstrapping = false,
+      isAuthenticated = true,
+      currentUser = UserAccountSnapshot(userId = 5, mobileNumber = "09172220002", displayName = "Scout A", earnedRewardPoints = 30),
+      accountLedgerEntries = listOf(
+        AccountLedgerEntry(
+          ledgerEntryId = 905,
+          bucketType = "scout_reward_points",
+          entryType = "scout_clip_reward",
+          amountDelta = 15,
+          relatedReconRequestId = 77,
+          externalPaymentReference = "clip_unlock_royalty",
+          createdAt = "2026-12-10 11:20:00",
+        ),
+      ),
+    )
+    val rewardNotifications = LiveMobileNotificationFeedBuilder.filterFeed(
+      LiveMobileNotificationFeedBuilder.buildFeed(scoutState),
+      MobileNotificationFilter.REWARD,
+    )
+    assertTrue(rewardNotifications.any { it.title == "Clip unlock reward (+15 pts)" })
   }
 
   private fun locateAppFile(relativePath: String): File {

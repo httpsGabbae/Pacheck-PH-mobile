@@ -56,6 +56,8 @@ import ph.pacheck.app.data.PaCheckDomainHelpers
 import ph.pacheck.app.data.PaCheckUiState
 import ph.pacheck.app.data.RequesterCheckRecord
 import ph.pacheck.app.data.SavedUserLocation
+import ph.pacheck.app.data.SelectedSpotSummary
+import ph.pacheck.app.data.UnlockedClipRecord
 import kotlin.math.roundToInt
 
 @Composable
@@ -75,6 +77,9 @@ fun CheckSpotBottomSheetContent(
   onPostCommunityUpdate: (category: String, summaryNote: String) -> Unit,
   onReportCommunityUpdate: (Int) -> Unit,
   onOpenClipReview: (RequesterCheckRecord) -> Unit,
+  onUnlockFreshClip: (Int) -> Unit,
+  onOpenFreshSightingClip: (SelectedSpotSummary) -> Unit,
+  onOpenUnlockedClip: (UnlockedClipRecord) -> Unit,
 ) {
   val context = LocalContext.current
   var selectedTagKey by remember { mutableStateOf("queue_length") }
@@ -210,13 +215,67 @@ fun CheckSpotBottomSheetContent(
 
       val freshSighting = selectedSpot.latestSighting
       if (freshSighting != null) {
-        Surface(color = MaterialTheme.colorScheme.primaryContainer, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {
-          Text(
-            text = "Recent check (${freshSighting.minutesAgo ?: 1}m ago): ${freshSighting.scoutQuickVerdict}",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onPrimaryContainer,
-            modifier = Modifier.padding(10.dp),
-          )
+        val sightingClipId = freshSighting.reconRequestId ?: 0
+        val ageMinutes = (freshSighting.minutesAgo ?: 1).coerceAtLeast(1)
+        val categoryLabel = PaCheckDomainHelpers.formatCheckCategoryLabel(
+          freshSighting.reconTag.ifBlank { "queue_length" },
+          uiState.isTaglishLanguage,
+        )
+        Surface(
+          color = if (freshSighting.canWatchVideo || (freshSighting.isFreshClip == true && freshSighting.canUnlockForPass)) {
+            MaterialTheme.colorScheme.primaryContainer
+          } else {
+            MaterialTheme.colorScheme.surfaceVariant
+          },
+          shape = RoundedCornerShape(12.dp),
+          modifier = Modifier.fillMaxWidth(),
+        ) {
+          Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            if (freshSighting.canWatchVideo && sightingClipId > 0) {
+              Text(
+                text = "Checked ${ageMinutes}m ago • ${freshSighting.scoutQuickVerdict}",
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.onPrimaryContainer,
+              )
+              Text(
+                text = categoryLabel,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onPrimaryContainer,
+              )
+              Button(
+                onClick = { onOpenFreshSightingClip(selectedSpot) },
+                enabled = !uiState.isBusy,
+              ) {
+                Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(modifier = Modifier.size(4.dp))
+                Text(if (freshSighting.alreadyUnlocked) "Watch unlocked clip" else "Watch clip")
+              }
+            } else if (freshSighting.isFreshClip == true && freshSighting.canUnlockForPass && sightingClipId > 0) {
+              val unlockPassCost = freshSighting.unlockPassCost.coerceAtLeast(1)
+              Text(
+                text = "Fresh 3s clip • ${ageMinutes}m ago",
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.onPrimaryContainer,
+              )
+              Text(
+                text = "$categoryLabel — unlock to view the clip and verdict. Scout earns +15 pts.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onPrimaryContainer,
+              )
+              Button(
+                onClick = { onUnlockFreshClip(sightingClipId) },
+                enabled = !uiState.isBusy && passBalance >= unlockPassCost,
+              ) {
+                Text("Unlock & Watch • $unlockPassCost pass")
+              }
+            } else {
+              Text(
+                text = "Checked ${ageMinutes}m ago — unlock window closed; request a fresh clip if you need a new check.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+              )
+            }
+          }
         }
       }
 
@@ -627,6 +686,43 @@ fun CheckSpotBottomSheetContent(
                 enabled = !uiState.isBusy,
               ) {
                 Text("Request 2nd Viewing Angle (1 Pass)")
+              }
+            }
+          }
+        }
+      }
+    }
+
+    if (uiState.unlockedClips.isNotEmpty()) {
+      HorizontalDivider()
+      Text("Unlocked Clips", style = MaterialTheme.typography.titleMedium)
+      uiState.unlockedClips.take(6).forEach { unlockedClip ->
+        Card(
+          shape = RoundedCornerShape(14.dp),
+          colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+          modifier = Modifier.fillMaxWidth(),
+        ) {
+          Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.padding(12.dp),
+          ) {
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+              Text(unlockedClip.locationName, style = MaterialTheme.typography.titleMedium, maxLines = 1)
+              Text(
+                text = buildString {
+                  append(PaCheckDomainHelpers.formatCheckCategoryLabel(unlockedClip.reconTag, uiState.isTaglishLanguage))
+                  if (!unlockedClip.scoutQuickVerdict.isNullOrBlank()) append(" • ${unlockedClip.scoutQuickVerdict}")
+                  append(if (unlockedClip.hasPlayableVideo == 1) " • Unlocked" else " • Expired")
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+              )
+            }
+            if (unlockedClip.hasPlayableVideo == 1) {
+              Button(onClick = { onOpenUnlockedClip(unlockedClip) }) {
+                Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(modifier = Modifier.size(4.dp))
+                Text("Watch")
               }
             }
           }

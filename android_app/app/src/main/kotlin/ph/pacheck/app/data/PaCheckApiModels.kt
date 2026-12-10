@@ -318,6 +318,42 @@ data class BlockedContributorRecord(
 )
 
 @Serializable
+data class UnlockedClipRecord(
+  @SerialName("recon_request_id") val reconRequestId: Int = 0,
+  @SerialName("point_of_interest_id") val pointOfInterestId: Int = 0,
+  @SerialName("claimed_by_scout_id") val claimedByScoutId: Int? = null,
+  @SerialName("location_name") val locationName: String = "",
+  @SerialName("district_label") val districtLabel: String = "",
+  @SerialName("recon_tag") val reconTag: String = "queue_length",
+  @SerialName("scout_quick_verdict") val scoutQuickVerdict: String? = null,
+  @SerialName("request_status") val requestStatus: String = "approved",
+  @SerialName("ai_match_status") val aiMatchStatus: String? = null,
+  @SerialName("ai_match_summary") val aiMatchSummary: String? = null,
+  @SerialName("submitted_at") val submittedAt: String? = null,
+  @SerialName("video_expires_at") val videoExpiresAt: String? = null,
+  @SerialName("unlocked_at") val unlockedAt: String = "",
+  @SerialName("pass_cost_count") val passCostCount: Int = 1,
+  @SerialName("has_playable_video") val hasPlayableVideo: Int = 0,
+)
+
+@Serializable
+data class UnlockFreshClipResponse(
+  val status: String = "",
+  @SerialName("recon_request_id") val reconRequestId: Int = 0,
+  @SerialName("location_name") val locationName: String = "",
+  @SerialName("district_label") val districtLabel: String = "",
+  @SerialName("recon_tag") val reconTag: String = "queue_length",
+  @SerialName("scout_quick_verdict") val scoutQuickVerdict: String = "",
+  @SerialName("ai_match_summary") val aiMatchSummary: String = "",
+  @SerialName("submitted_at") val submittedAt: String = "",
+  @SerialName("video_expires_at") val videoExpiresAt: String = "",
+  @SerialName("charged_passes") val chargedPasses: Int = 0,
+  @SerialName("scout_reward_points_awarded") val scoutRewardPointsAwarded: Int = 0,
+  @SerialName("buyer_check_pass_balance") val buyerCheckPassBalance: Int = 0,
+  val message: String? = null,
+)
+
+@Serializable
 data class AccountActivityResponse(
   val authenticated: Boolean = false,
   val user: UserAccountSnapshot? = null,
@@ -326,6 +362,7 @@ data class AccountActivityResponse(
   @SerialName("prepaid_load_catalog") val prepaidLoadCatalog: List<PrepaidLoadCatalogItem> = emptyList(),
   @SerialName("available_egc_catalog") val availableEgcCatalog: List<AvailableVoucherCatalogItem> = emptyList(),
   @SerialName("requester_requests") val requesterRequests: List<RequesterCheckRecord> = emptyList(),
+  @SerialName("unlocked_clips") val unlockedClips: List<UnlockedClipRecord> = emptyList(),
   @SerialName("scout_assignments") val scoutAssignments: List<ScoutAssignmentRecord> = emptyList(),
   @SerialName("reward_redemptions") val rewardRedemptions: List<RewardRedemptionRecord> = emptyList(),
   @SerialName("account_ledger_entries") val accountLedgerEntries: List<AccountLedgerEntry> = emptyList(),
@@ -346,11 +383,17 @@ data class SpotOpenTaskSummary(
 @Serializable
 data class LatestSpotSighting(
   @SerialName("recon_request_id") val reconRequestId: Int? = null,
+  @SerialName("location_name") val locationName: String? = null,
   @SerialName("recon_tag") val reconTag: String = "",
   @SerialName("scout_quick_verdict") val scoutQuickVerdict: String = "",
+  @SerialName("is_verdict_locked") val isVerdictLocked: Boolean = false,
   @SerialName("submitted_at") val submittedAt: String = "",
   @SerialName("minutes_ago") val minutesAgo: Int? = null,
   @SerialName("is_fresh_clip") val isFreshClip: Boolean? = null,
+  @SerialName("can_watch_video") val canWatchVideo: Boolean = false,
+  @SerialName("already_unlocked") val alreadyUnlocked: Boolean = false,
+  @SerialName("can_unlock_for_pass") val canUnlockForPass: Boolean = false,
+  @SerialName("unlock_pass_cost") val unlockPassCost: Int = 1,
   @SerialName("ai_match_status") val aiMatchStatus: String? = null,
 )
 
@@ -407,6 +450,7 @@ data class CustomPinValidationResponse(
   @SerialName("restricted_zone_kind") val restrictedZoneKind: String? = null,
   @SerialName("restricted_zone_label") val restrictedZoneLabel: String? = null,
   @SerialName("restricted_zone_bounds") val restrictedZoneBounds: List<Double>? = null,
+  @SerialName("fresh_sighting") val freshSighting: LatestSpotSighting? = null,
   @SerialName("nearby_alternative_spots") val nearbyAlternativeSpots: List<NearbyAlternativeSpot> = emptyList(),
 )
 

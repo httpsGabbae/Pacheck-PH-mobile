@@ -304,6 +304,13 @@ class PaCheckBackendApiClient(
     return executeJsonPost("/api/create_temporary_clip_share_link.php", body, requireAuth = true)
   }
 
+  suspend fun unlockFreshReconClip(reconRequestId: Int): UnlockFreshClipResponse {
+    val body = buildJsonObject {
+      put("recon_request_id", reconRequestId)
+    }
+    return executeJsonPost("/api/unlock_fresh_recon_clip.php", body, requireAuth = true)
+  }
+
   suspend fun submitRestrictedAreaAppeal(
     latitude: Double,
     longitude: Double,
