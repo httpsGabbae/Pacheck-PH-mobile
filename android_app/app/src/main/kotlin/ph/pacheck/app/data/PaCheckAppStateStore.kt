@@ -35,6 +35,57 @@ enum class MainNavTab {
   ACCOUNT,
 }
 
+enum class PaCheckAppMode {
+  REQUESTER,
+  SCOUT,
+}
+
+data class ModeTransitionEvent(
+  val targetMode: PaCheckAppMode,
+  val eventId: Long,
+)
+
+object PaCheckModeSwitchRules {
+  fun hasActiveScoutClaim(scoutAssignments: List<ScoutAssignmentRecord>): Boolean {
+    return scoutAssignments.any { assignment ->
+      assignment.requestStatus == "claimed" || assignment.requestStatus == "processing_video"
+    }
+  }
+
+  fun findSwitchToRequesterBlockReason(
+    scoutAssignments: List<ScoutAssignmentRecord>,
+    hasPendingRetryUpload: Boolean,
+  ): String? {
+    if (hasPendingRetryUpload) {
+      return "Finish retrying or discard your saved street clip before switching back to Requester Mode."
+    }
+    if (hasActiveScoutClaim(scoutAssignments)) {
+      return "Finish filming your active claimed check or use Safe Withdrawal first before switching back to Requester Mode."
+    }
+    return null
+  }
+
+  fun findReadyRequesterClipCount(requesterRequests: List<RequesterCheckRecord>): Int {
+    return requesterRequests.count { clip -> clip.hasPlayableVideo == 1 }
+  }
+
+  fun resolveModeFromBackendDutyFlag(isScoutOnDutyFromServer: Boolean): PaCheckAppMode {
+    return if (isScoutOnDutyFromServer) PaCheckAppMode.SCOUT else PaCheckAppMode.REQUESTER
+  }
+
+  fun homeTabForMode(mode: PaCheckAppMode): MainNavTab {
+    return if (mode == PaCheckAppMode.SCOUT) MainNavTab.EARN else MainNavTab.CHECK
+  }
+
+  fun resolveAllowedTabForMode(mode: PaCheckAppMode, requestedTab: MainNavTab): MainNavTab {
+    return when {
+      mode == PaCheckAppMode.REQUESTER && requestedTab == MainNavTab.EARN -> MainNavTab.CHECK
+      mode == PaCheckAppMode.SCOUT && requestedTab == MainNavTab.CHECK -> MainNavTab.EARN
+      else -> requestedTab
+    }
+  }
+}
+
 data class CameraRecordingTarget(
   val assignment: ScoutAssignmentRecord,
   val recordingSessionToken: String,
@@ -63,7 +114,9 @@ data class PaCheckUiState(
   val statusBannerMessage: String? = null,
   val errorBannerMessage: String? = null,
 
+  val activeMode: PaCheckAppMode = PaCheckAppMode.REQUESTER,
   val activeTab: MainNavTab = MainNavTab.CHECK,
+  val activeModeTransition: ModeTransitionEvent? = null,
   val isDarkTheme: Boolean = false,
   val isTaglishLanguage: Boolean = false,
   val isSatelliteMap: Boolean = false,
@@ -138,6 +191,7 @@ class PaCheckAppStateStore(application: Application) : AndroidViewModel(applicat
   private var activeLiveLocationCallback: LocationCallback? = null
   private var hasAutoCenteredOnLiveGps: Boolean = false
   private var isWorkspaceRefreshing: Boolean = false
+  private var isModeSwitchInProgress: Boolean = false
 
   init {
     apiClient.onSessionExpired = {
@@ -179,7 +233,9 @@ class PaCheckAppStateStore(application: Application) : AndroidViewModel(applicat
         isBusy = false,
         statusBannerMessage = statusMessage,
         errorBannerMessage = errorMessage,
+        activeMode = PaCheckAppMode.REQUESTER,
         activeTab = MainNavTab.CHECK,
+        activeModeTransition = null,
         isDarkTheme = current.isDarkTheme,
         isTaglishLanguage = current.isTaglishLanguage,
         isSatelliteMap = current.isSatelliteMap,
@@ -222,7 +278,25 @@ class PaCheckAppStateStore(application: Application) : AndroidViewModel(applicat
   }
 
   fun selectMainTab(tab: MainNavTab) {
-    mutableUiState.update { it.copy(activeTab = tab, errorBannerMessage = null) }
+    mutableUiState.update { current ->
+      val allowedTab = PaCheckModeSwitchRules.resolveAllowedTabForMode(current.activeMode, tab)
+      current.copy(activeTab = allowedTab, errorBannerMessage = null)
+    }
+  }
+
+  fun clearModeTransitionAnimation() {
+    mutableUiState.update { it.copy(activeModeTransition = null) }
+  }
+
+  fun showLocationRequiredForScoutModeError() {
+    mutableUiState.update { current ->
+      current.copy(
+        activeMode = PaCheckAppMode.REQUESTER,
+        activeTab = PaCheckModeSwitchRules.resolveAllowedTabForMode(PaCheckAppMode.REQUESTER, current.activeTab),
+        isScoutOnDuty = false,
+        errorBannerMessage = "Foreground location is required to go On Duty as a Scout. Stayed safely in Requester Mode.",
+      )
+    }
   }
 
   fun updateSearchQuery(query: String) {
@@ -431,22 +505,29 @@ class PaCheckAppStateStore(application: Application) : AndroidViewModel(applicat
     persistPreferences()
   }
 
-  fun handleNotificationClick(item: LiveMobileNotificationItem, onRequestEnableLocation: () -> Unit) {
+  fun handleNotificationClick(
+    item: LiveMobileNotificationItem,
+    onRequestEnableLocation: () -> Unit,
+    onRequestSwitchMode: (PaCheckAppMode) -> Unit,
+  ) {
     updateStateWithRebuiltNotifications { current ->
       val nextReadIds = (current.readNotificationIds + item.notificationId).take(200).toSet()
       current.copy(readNotificationIds = nextReadIds, isNotificationSheetOpen = false)
     }
     persistPreferences()
 
+    val currentMode = mutableUiState.value.activeMode
     when (item.action) {
       MobileNotificationAction.FOCUS_SPOT -> {
-        val matchedPoi = item.pointOfInterestId?.let { id ->
-          mutableUiState.value.pointsOfInterest.firstOrNull { it.pointOfInterestId == id }
-        }
-        if (matchedPoi != null) {
-          selectApprovedSpot(matchedPoi)
-          selectMainTab(if (mutableUiState.value.isScoutOnDuty) MainNavTab.EARN else MainNavTab.CHECK)
+        if (currentMode == PaCheckAppMode.SCOUT) {
+          selectMainTab(MainNavTab.EARN)
         } else {
+          val matchedPoi = item.pointOfInterestId?.let { id ->
+            mutableUiState.value.pointsOfInterest.firstOrNull { it.pointOfInterestId == id }
+          }
+          if (matchedPoi != null) {
+            selectApprovedSpot(matchedPoi)
+          }
           selectMainTab(MainNavTab.CHECK)
         }
       }
@@ -457,12 +538,24 @@ class PaCheckAppStateStore(application: Application) : AndroidViewModel(applicat
         if (matchedClip != null) {
           openClipReview(matchedClip)
         } else {
-          selectMainTab(MainNavTab.CHECK)
+          selectMainTab(PaCheckModeSwitchRules.homeTabForMode(currentMode))
         }
       }
-      MobileNotificationAction.OPEN_EARN_TAB -> selectMainTab(MainNavTab.EARN)
+      MobileNotificationAction.OPEN_EARN_TAB -> {
+        if (currentMode == PaCheckAppMode.SCOUT) {
+          selectMainTab(MainNavTab.EARN)
+        } else {
+          onRequestSwitchMode(PaCheckAppMode.SCOUT)
+        }
+      }
       MobileNotificationAction.OPEN_REWARDS_TAB -> selectMainTab(MainNavTab.REWARDS)
-      MobileNotificationAction.OPEN_CHECK_TAB -> selectMainTab(MainNavTab.CHECK)
+      MobileNotificationAction.OPEN_CHECK_TAB -> {
+        if (currentMode == PaCheckAppMode.REQUESTER) {
+          selectMainTab(MainNavTab.CHECK)
+        } else {
+          onRequestSwitchMode(PaCheckAppMode.REQUESTER)
+        }
+      }
       MobileNotificationAction.ENABLE_LOCATION -> onRequestEnableLocation()
     }
   }
@@ -490,6 +583,7 @@ class PaCheckAppStateStore(application: Application) : AndroidViewModel(applicat
           clip.claimedByScoutId == null || clip.claimedByScoutId !in blockedIds
         }
 
+        val serverScoutOnDuty = account.user.isScoutOnDuty
         updateStateWithRebuiltNotifications {
           val refreshedSelectedSpot = it.selectedSpot?.let { currentSpot ->
             val matchedPoi = currentSpot.pointOfInterestId?.let { poiId ->
@@ -505,9 +599,19 @@ class PaCheckAppStateStore(application: Application) : AndroidViewModel(applicat
               currentSpot
             }
           }
+          val syncedMode = if (isModeSwitchInProgress) {
+            it.activeMode
+          } else {
+            PaCheckModeSwitchRules.resolveModeFromBackendDutyFlag(serverScoutOnDuty)
+          }
+          val syncedScoutOnDuty = if (isModeSwitchInProgress) it.isScoutOnDuty else serverScoutOnDuty
+          val syncedTab = PaCheckModeSwitchRules.resolveAllowedTabForMode(syncedMode, it.activeTab)
           it.copy(
             isBootstrapping = false,
             isAuthenticated = true,
+            activeMode = syncedMode,
+            activeTab = syncedTab,
+            isScoutOnDuty = syncedScoutOnDuty,
             currentUser = account.user,
             scoutReputation = account.scoutReputation,
             safetyStatus = account.safetyStatus,
@@ -523,11 +627,19 @@ class PaCheckAppStateStore(application: Application) : AndroidViewModel(applicat
             pointsOfInterest = mapData.pointsOfInterest,
             restrictedZones = mapData.restrictedZones,
             activeScoutHeatZones = mapData.activeScoutHeatZones,
-            selectedSpot = refreshedSelectedSpot,
+            selectedSpot = if (syncedMode == PaCheckAppMode.SCOUT) null else refreshedSelectedSpot,
+            nearbyOpenRequests = if (syncedScoutOnDuty) it.nearbyOpenRequests else emptyList(),
             communityUpdates = communityData?.communityUpdates ?: it.communityUpdates,
             communityFeedDisclaimer = communityData?.feedDisclaimer ?: it.communityFeedDisclaimer,
             streetTrends = trendsData?.streetConditionTrends ?: it.streetTrends,
           )
+        }
+        if (!isModeSwitchInProgress) {
+          if (serverScoutOnDuty && hasAnyLocationPermission() && foregroundRadarPollingJob == null) {
+            startForegroundRadarPollingLoop()
+          } else if (!serverScoutOnDuty && foregroundRadarPollingJob != null) {
+            stopScoutDutyLoop()
+          }
         }
         startForegroundLiveSyncLoop()
       } catch (error: Exception) {
@@ -1026,6 +1138,12 @@ class PaCheckAppStateStore(application: Application) : AndroidViewModel(applicat
   }
 
   fun submitLiveCheckRequest(reconTag: String, requesterNote: String) {
+    if (mutableUiState.value.activeMode == PaCheckAppMode.SCOUT || mutableUiState.value.isScoutOnDuty) {
+      mutableUiState.update {
+        it.copy(errorBannerMessage = "You are currently in Scout Mode. Switch back to Requester Mode before sending a new street check.")
+      }
+      return
+    }
     val noteError = PaCheckDomainHelpers.validatePublicCheckNote(requesterNote)
     if (noteError != null) {
       mutableUiState.update { it.copy(errorBannerMessage = noteError) }
@@ -1056,25 +1174,143 @@ class PaCheckAppStateStore(application: Application) : AndroidViewModel(applicat
         refreshWorkspaceData()
       } catch (error: Exception) {
         mutableUiState.update { it.copy(isBusy = false, errorBannerMessage = error.message) }
+        if (error is BackendApiException && error.httpStatusCode == 409) {
+          refreshWorkspaceData(silentRefresh = true)
+        }
+      }
+    }
+  }
+
+  fun switchToScoutMode() {
+    if (!hasAnyLocationPermission()) {
+      showLocationRequiredForScoutModeError()
+      return
+    }
+    if (isModeSwitchInProgress) return
+    val currentState = mutableUiState.value
+    if (currentState.activeMode == PaCheckAppMode.SCOUT && currentState.isScoutOnDuty) {
+      selectMainTab(MainNavTab.EARN)
+      return
+    }
+
+    viewModelScope.launch {
+      isModeSwitchInProgress = true
+      mutableUiState.update { it.copy(isBusy = true, errorBannerMessage = null, statusBannerMessage = null) }
+      try {
+        val gpsFix = fetchSingleForegroundGpsFix() ?: mutableUiState.value.latestGpsSnapshot
+        val isAdminAccount = mutableUiState.value.currentUser?.isAdmin == true
+        if (gpsFix == null && !isAdminAccount) {
+          mutableUiState.update {
+            it.copy(
+              isBusy = false,
+              activeMode = PaCheckAppMode.REQUESTER,
+              isScoutOnDuty = false,
+              errorBannerMessage = "Waiting for a GPS fix before going On Duty as a Scout. Make sure device location is turned on.",
+            )
+          }
+          return@launch
+        }
+
+        val pollResult = apiClient.pollNearbyOpenRequests(isScoutOnDuty = true, gpsFix = gpsFix)
+        radarNotifier.resetAlertedRequests()
+        radarNotifier.notifyNewNearbyChecks(pollResult.nearbyOpenRequests)
+        val transitionEvent = ModeTransitionEvent(
+          targetMode = PaCheckAppMode.SCOUT,
+          eventId = System.nanoTime(),
+        )
+        updateStateWithRebuiltNotifications { state ->
+          state.copy(
+            isBusy = false,
+            activeMode = PaCheckAppMode.SCOUT,
+            activeTab = MainNavTab.EARN,
+            activeModeTransition = transitionEvent,
+            isScoutOnDuty = true,
+            selectedSpot = null,
+            currentUser = state.currentUser?.copy(isScoutOnDuty = true),
+            latestGpsSnapshot = gpsFix ?: state.latestGpsSnapshot,
+            nearbyOpenRequests = pollResult.nearbyOpenRequests,
+            errorBannerMessage = null,
+            statusBannerMessage = "Scout Mode active. Foreground radar is scanning nearby streets.",
+          )
+        }
+        startForegroundRadarPollingLoop()
+      } catch (error: Exception) {
+        mutableUiState.update {
+          it.copy(
+            isBusy = false,
+            activeMode = PaCheckAppMode.REQUESTER,
+            isScoutOnDuty = false,
+            errorBannerMessage = error.message ?: "Could not switch to Scout Mode right now.",
+          )
+        }
+      } finally {
+        isModeSwitchInProgress = false
+      }
+    }
+  }
+
+  fun switchToRequesterMode() {
+    val currentState = mutableUiState.value
+    val blockReason = PaCheckModeSwitchRules.findSwitchToRequesterBlockReason(
+      scoutAssignments = currentState.scoutAssignments,
+      hasPendingRetryUpload = currentState.pendingRetryUpload != null,
+    )
+    if (blockReason != null) {
+      mutableUiState.update { it.copy(errorBannerMessage = blockReason, statusBannerMessage = null) }
+      return
+    }
+    if (isModeSwitchInProgress) return
+    if (currentState.activeMode == PaCheckAppMode.REQUESTER && !currentState.isScoutOnDuty) {
+      selectMainTab(MainNavTab.CHECK)
+      return
+    }
+
+    viewModelScope.launch {
+      isModeSwitchInProgress = true
+      mutableUiState.update { it.copy(isBusy = true, errorBannerMessage = null, statusBannerMessage = null) }
+      try {
+        apiClient.pollNearbyOpenRequests(isScoutOnDuty = false, gpsFix = null)
+        stopScoutDutyLoop()
+        stopForegroundLiveLocationTracking()
+        val transitionEvent = ModeTransitionEvent(
+          targetMode = PaCheckAppMode.REQUESTER,
+          eventId = System.nanoTime(),
+        )
+        updateStateWithRebuiltNotifications { state ->
+          state.copy(
+            isBusy = false,
+            activeMode = PaCheckAppMode.REQUESTER,
+            activeTab = MainNavTab.CHECK,
+            activeModeTransition = transitionEvent,
+            isScoutOnDuty = false,
+            currentUser = state.currentUser?.copy(isScoutOnDuty = false),
+            nearbyOpenRequests = emptyList(),
+            errorBannerMessage = null,
+            statusBannerMessage = "Requester Mode active. Tap any public street to check.",
+          )
+        }
+      } catch (error: Exception) {
+        mutableUiState.update {
+          it.copy(
+            isBusy = false,
+            errorBannerMessage = error.message ?: "Finish uploading or safely withdraw your active claimed check before switching back to Requester Mode.",
+          )
+        }
+        if (error is BackendApiException && error.httpStatusCode == 409) {
+          refreshWorkspaceData(silentRefresh = true)
+        }
+      } finally {
+        isModeSwitchInProgress = false
       }
     }
   }
 
   fun setScoutOnDuty(turnOn: Boolean) {
-    if (!turnOn) {
-      stopScoutDutyLoop()
-      viewModelScope.launch {
-        runCatching { apiClient.pollNearbyOpenRequests(isScoutOnDuty = false, gpsFix = null) }
-        mutableUiState.update {
-          it.copy(isScoutOnDuty = false, nearbyOpenRequests = emptyList(), statusBannerMessage = "Scout Radar paused.")
-        }
-      }
-      return
+    if (turnOn) {
+      switchToScoutMode()
+    } else {
+      switchToRequesterMode()
     }
-
-    mutableUiState.update { it.copy(isScoutOnDuty = true, errorBannerMessage = null) }
-    radarNotifier.resetAlertedRequests()
-    startForegroundRadarPollingLoop()
   }
 
   private fun startForegroundRadarPollingLoop() {
@@ -1247,6 +1483,12 @@ class PaCheckAppStateStore(application: Application) : AndroidViewModel(applicat
   }
 
   fun claimNearbyCheck(request: NearbyOpenReconRequest) {
+    if (mutableUiState.value.activeMode != PaCheckAppMode.SCOUT || !mutableUiState.value.isScoutOnDuty) {
+      mutableUiState.update {
+        it.copy(errorBannerMessage = "Switch to Scout Mode (On Duty) before claiming a street check.")
+      }
+      return
+    }
     viewModelScope.launch {
       mutableUiState.update { it.copy(isBusy = true, errorBannerMessage = null) }
       val gpsFix = fetchSingleForegroundGpsFix() ?: mutableUiState.value.latestGpsSnapshot
@@ -1262,6 +1504,9 @@ class PaCheckAppStateStore(application: Application) : AndroidViewModel(applicat
         refreshWorkspaceData()
       } catch (error: Exception) {
         mutableUiState.update { it.copy(isBusy = false, errorBannerMessage = error.message) }
+        if (error is BackendApiException && error.httpStatusCode == 409) {
+          refreshWorkspaceData(silentRefresh = true)
+        }
       }
     }
   }

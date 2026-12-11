@@ -696,6 +696,7 @@ class PaCheckBackendApiClient(
       401 -> "Please sign in again."
       403 -> "That action is not available here."
       404 -> "That item is no longer available."
+      409 -> "Switch modes or finish your active check before trying again."
       429 -> "Too many requests. Please wait a moment."
       else -> "Something went wrong (error $statusCode). Please try again."
     }

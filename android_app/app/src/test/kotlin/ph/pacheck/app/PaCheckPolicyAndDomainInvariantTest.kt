@@ -13,13 +13,17 @@ import ph.pacheck.app.data.AvailableVoucherCatalogItem
 import ph.pacheck.app.data.CustomPinValidationResponse
 import ph.pacheck.app.data.GpsLocationFix
 import ph.pacheck.app.data.LiveMobileNotificationFeedBuilder
+import ph.pacheck.app.data.MainNavTab
 import ph.pacheck.app.data.MobileNotificationAction
 import ph.pacheck.app.data.MobileNotificationFilter
+import ph.pacheck.app.data.PaCheckAppMode
 import ph.pacheck.app.data.PaCheckDomainHelpers
+import ph.pacheck.app.data.PaCheckModeSwitchRules
 import ph.pacheck.app.data.PaCheckUiState
 import ph.pacheck.app.data.RequesterCheckRecord
 import ph.pacheck.app.data.RewardRedemptionRecord
 import ph.pacheck.app.data.SafetyStatusSnapshot
+import ph.pacheck.app.data.ScoutAssignmentRecord
 import ph.pacheck.app.data.SpotOpenTaskSummary
 import ph.pacheck.app.data.StreetCoverageAndTrendsResponse
 import ph.pacheck.app.data.UnlockFreshClipResponse
@@ -414,6 +418,81 @@ class PaCheckPolicyAndDomainInvariantTest {
       MobileNotificationFilter.REWARD,
     )
     assertTrue(rewardNotifications.any { it.title == "Clip unlock reward (+15 pts)" })
+  }
+
+  @Test
+  fun enforcesStrictRequesterAndScoutModeSwitchInvariants() {
+    val activeClaimAssignment = ScoutAssignmentRecord(
+      reconRequestId = 501,
+      locationName = "BGC High Street",
+      requestStatus = "claimed",
+    )
+    val processingAssignment = ScoutAssignmentRecord(
+      reconRequestId = 502,
+      locationName = "Ayala Triangle",
+      requestStatus = "processing_video",
+    )
+    val completedAssignment = ScoutAssignmentRecord(
+      reconRequestId = 503,
+      locationName = "Ortigas Center",
+      requestStatus = "approved",
+    )
+
+    assertTrue(PaCheckModeSwitchRules.hasActiveScoutClaim(listOf(activeClaimAssignment)))
+    assertTrue(PaCheckModeSwitchRules.hasActiveScoutClaim(listOf(processingAssignment)))
+    assertFalse(PaCheckModeSwitchRules.hasActiveScoutClaim(listOf(completedAssignment)))
+
+    // Active claimed or processing_video assignment blocks Scout -> Requester switch.
+    assertTrue(
+      PaCheckModeSwitchRules.findSwitchToRequesterBlockReason(
+        scoutAssignments = listOf(activeClaimAssignment),
+        hasPendingRetryUpload = false,
+      ) != null,
+    )
+    assertTrue(
+      PaCheckModeSwitchRules.findSwitchToRequesterBlockReason(
+        scoutAssignments = listOf(processingAssignment),
+        hasPendingRetryUpload = false,
+      ) != null,
+    )
+
+    // Pending offline clip upload blocks Scout -> Requester switch even with no active claim.
+    assertTrue(
+      PaCheckModeSwitchRules.findSwitchToRequesterBlockReason(
+        scoutAssignments = listOf(completedAssignment),
+        hasPendingRetryUpload = true,
+      ) != null,
+    )
+
+    // Clean Scout with no active claim and no pending retry upload may switch back to Requester.
+    assertNull(
+      PaCheckModeSwitchRules.findSwitchToRequesterBlockReason(
+        scoutAssignments = listOf(completedAssignment),
+        hasPendingRetryUpload = false,
+      ),
+    )
+
+    // Strict role-specific tab separation and backend duty flag sync.
+    assertEquals(PaCheckAppMode.SCOUT, PaCheckModeSwitchRules.resolveModeFromBackendDutyFlag(true))
+    assertEquals(PaCheckAppMode.REQUESTER, PaCheckModeSwitchRules.resolveModeFromBackendDutyFlag(false))
+    assertEquals(MainNavTab.CHECK, PaCheckModeSwitchRules.homeTabForMode(PaCheckAppMode.REQUESTER))
+    assertEquals(MainNavTab.EARN, PaCheckModeSwitchRules.homeTabForMode(PaCheckAppMode.SCOUT))
+
+    assertEquals(MainNavTab.CHECK, PaCheckModeSwitchRules.resolveAllowedTabForMode(PaCheckAppMode.REQUESTER, MainNavTab.EARN))
+    assertEquals(MainNavTab.REWARDS, PaCheckModeSwitchRules.resolveAllowedTabForMode(PaCheckAppMode.REQUESTER, MainNavTab.REWARDS))
+    assertEquals(MainNavTab.ACCOUNT, PaCheckModeSwitchRules.resolveAllowedTabForMode(PaCheckAppMode.REQUESTER, MainNavTab.ACCOUNT))
+
+    assertEquals(MainNavTab.EARN, PaCheckModeSwitchRules.resolveAllowedTabForMode(PaCheckAppMode.SCOUT, MainNavTab.CHECK))
+    assertEquals(MainNavTab.REWARDS, PaCheckModeSwitchRules.resolveAllowedTabForMode(PaCheckAppMode.SCOUT, MainNavTab.REWARDS))
+    assertEquals(MainNavTab.ACCOUNT, PaCheckModeSwitchRules.resolveAllowedTabForMode(PaCheckAppMode.SCOUT, MainNavTab.ACCOUNT))
+
+    // Non-blocking Ready-Clip Banner counts only playable clips.
+    val requesterClips = listOf(
+      RequesterCheckRecord(reconRequestId = 1, requestStatus = "submitted", hasPlayableVideo = 1),
+      RequesterCheckRecord(reconRequestId = 2, requestStatus = "open", hasPlayableVideo = 0),
+      RequesterCheckRecord(reconRequestId = 3, requestStatus = "approved", hasPlayableVideo = 1),
+    )
+    assertEquals(2, PaCheckModeSwitchRules.findReadyRequesterClipCount(requesterClips))
   }
 
   private fun locateAppFile(relativePath: String): File {

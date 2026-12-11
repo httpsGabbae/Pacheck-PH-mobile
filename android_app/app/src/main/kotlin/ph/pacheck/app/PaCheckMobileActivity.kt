@@ -3,6 +3,7 @@ package ph.pacheck.app
 import android.Manifest
 import android.content.pm.PackageManager
 import android.graphics.Color as AndroidColor
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
@@ -18,6 +19,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material.icons.filled.CardGiftcard
+import androidx.compose.material.icons.filled.ConfirmationNumber
 import androidx.compose.material.icons.filled.Map
 import androidx.compose.material.icons.filled.Radar
 import androidx.compose.material3.CircularProgressIndicator
@@ -45,7 +47,11 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import ph.pacheck.app.data.MainNavTab
+import ph.pacheck.app.data.PaCheckAppMode
 import ph.pacheck.app.data.PaCheckAppStateStore
+import ph.pacheck.app.data.PaCheckModeSwitchRules
+import ph.pacheck.app.ui.components.RoleModeTransitionOverlay
+import ph.pacheck.app.ui.components.ScoutModeLocationDisclosureDialog
 import ph.pacheck.app.ui.screens.AccountAndSettingsScreen
 import ph.pacheck.app.ui.screens.AutomaticForegroundLocationDisclosureDialog
 import ph.pacheck.app.ui.screens.LiveNotificationCenterSheet
@@ -75,6 +81,7 @@ private fun PaCheckMobileAppRoot(stateStore: PaCheckAppStateStore = viewModel())
   val hostActivity = LocalView.current.context as? ComponentActivity
   val lifecycleOwner = LocalLifecycleOwner.current
   var showAutoLocationDisclosure by remember { mutableStateOf(false) }
+  var showScoutModeLocationDisclosure by remember { mutableStateOf(false) }
   var hasDismissedAutoLocationPromptThisSession by remember { mutableStateOf(false) }
   var shouldRecenterAfterPermissionGrant by remember { mutableStateOf(false) }
 
@@ -94,10 +101,49 @@ private fun PaCheckMobileAppRoot(stateStore: PaCheckAppStateStore = viewModel())
     }
   }
 
+  val scoutModeLocationPermissionLauncher = rememberLauncherForActivityResult(
+    contract = ActivityResultContracts.RequestMultiplePermissions(),
+  ) { grants ->
+    val isLocationGranted = grants[Manifest.permission.ACCESS_FINE_LOCATION] == true ||
+      grants[Manifest.permission.ACCESS_COARSE_LOCATION] == true
+    if (isLocationGranted) {
+      stateStore.switchToScoutMode()
+    } else {
+      stateStore.showLocationRequiredForScoutModeError()
+    }
+  }
+
   fun hasLocationPermission(): Boolean {
     val hasFine = ContextCompat.checkSelfPermission(appContext, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
     val hasCoarse = ContextCompat.checkSelfPermission(appContext, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
     return hasFine || hasCoarse
+  }
+
+  fun launchScoutLocationPermissionRequest() {
+    val requiredPermissions = buildList {
+      add(Manifest.permission.ACCESS_FINE_LOCATION)
+      add(Manifest.permission.ACCESS_COARSE_LOCATION)
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        add(Manifest.permission.POST_NOTIFICATIONS)
+      }
+    }.toTypedArray()
+    scoutModeLocationPermissionLauncher.launch(requiredPermissions)
+  }
+
+  fun handleRequestSwitchMode(targetMode: PaCheckAppMode) {
+    if (targetMode == PaCheckAppMode.REQUESTER) {
+      stateStore.switchToRequesterMode()
+      return
+    }
+    if (!uiState.hasAcceptedLocationDisclosure) {
+      showScoutModeLocationDisclosure = true
+      return
+    }
+    if (hasLocationPermission()) {
+      stateStore.switchToScoutMode()
+    } else {
+      launchScoutLocationPermissionRequest()
+    }
   }
 
   fun requestAutomaticLocationWithDisclosure(recenterAfterGrant: Boolean) {
@@ -184,16 +230,17 @@ private fun PaCheckMobileAppRoot(stateStore: PaCheckAppStateStore = viewModel())
     stateStore.closeClipReview()
   }
 
+  val homeTabForActiveMode = PaCheckModeSwitchRules.homeTabForMode(uiState.activeMode)
   BackHandler(
     enabled = uiState.isAuthenticated
       && uiState.activeCameraTarget == null
       && uiState.activeClipReviewRequest == null
-      && (uiState.selectedSpot != null || uiState.activeTab != MainNavTab.CHECK),
+      && (uiState.selectedSpot != null || uiState.activeTab != homeTabForActiveMode),
   ) {
     if (uiState.selectedSpot != null) {
       stateStore.clearSelectedSpot()
     } else {
-      stateStore.selectMainTab(MainNavTab.CHECK)
+      stateStore.selectMainTab(homeTabForActiveMode)
     }
   }
 
@@ -247,124 +294,151 @@ private fun PaCheckMobileAppRoot(stateStore: PaCheckAppStateStore = viewModel())
       }
 
       else -> {
-        // Strictly 4 consumer tabs (Admin stays web-only).
-        Scaffold(
-          bottomBar = {
-            NavigationBar {
-              NavigationBarItem(
-                selected = uiState.activeTab == MainNavTab.CHECK,
-                onClick = { stateStore.selectMainTab(MainNavTab.CHECK) },
-                icon = { Icon(Icons.Default.Map, contentDescription = "Check") },
-                label = { Text("Check") },
-              )
-              NavigationBarItem(
-                selected = uiState.activeTab == MainNavTab.EARN,
-                onClick = { stateStore.selectMainTab(MainNavTab.EARN) },
-                icon = { Icon(Icons.Default.Radar, contentDescription = "Earn") },
-                label = { Text("Earn") },
-              )
-              NavigationBarItem(
-                selected = uiState.activeTab == MainNavTab.REWARDS,
-                onClick = { stateStore.selectMainTab(MainNavTab.REWARDS) },
-                icon = { Icon(Icons.Default.CardGiftcard, contentDescription = "Rewards") },
-                label = { Text("Rewards") },
-              )
-              NavigationBarItem(
-                selected = uiState.activeTab == MainNavTab.ACCOUNT,
-                onClick = { stateStore.selectMainTab(MainNavTab.ACCOUNT) },
-                icon = { Icon(Icons.Default.AccountCircle, contentDescription = "Account") },
-                label = { Text("Account") },
-              )
-            }
-          },
-        ) { innerPadding ->
-          Box(
-            modifier = Modifier
-              .fillMaxSize()
-              .padding(bottom = innerPadding.calculateBottomPadding()),
-          ) {
-            when (uiState.activeTab) {
-              MainNavTab.CHECK -> PhilippinesLiveMapScreen(
-                uiState = uiState,
-                onSearchQueryChange = stateStore::updateSearchQuery,
-                onToggleSatellite = stateStore::toggleSatelliteMap,
-                onToggleHeatLayer = stateStore::toggleHeatZonesLayer,
-                onToggleRestrictedLayer = stateStore::toggleRestrictedZonesLayer,
-                onRefreshMap = { stateStore.refreshWorkspaceData() },
-                onRecenterMyLocation = { requestAutomaticLocationWithDisclosure(recenterAfterGrant = true) },
-                onSelectPoi = stateStore::selectApprovedSpot,
-                onSelectSavedLocation = stateStore::selectSavedLocation,
-                onSaveSelectedSpot = stateStore::saveSelectedSpotAsFavorite,
-                onDeleteSavedLocation = stateStore::deleteSavedLocation,
-                onClearSelectedSpot = stateStore::clearSelectedSpot,
-                onTapMapCoordinate = stateStore::validateMapTapPin,
-                onSubmitRestrictedAppeal = stateStore::submitRestrictedAreaAppeal,
-                onDismissRestrictedAppeal = stateStore::clearRejectedPinAppealContext,
-                onFlyToDistrict = stateStore::flyToDistrictCoordinate,
-                onCameraFlyConsumed = stateStore::consumeCameraFlyToTarget,
-                onLoadDirections = stateStore::loadDirectionsToSelectedSpot,
-                onAcceptLocationDisclosure = stateStore::acceptForegroundLocationDisclosure,
-                onSubmitCheckRequest = stateStore::submitLiveCheckRequest,
-                onCancelOpenCheck = stateStore::cancelOpenCheckRequest,
-                onRequestSecondAngle = stateStore::requestSecondViewingAngle,
-                onCompareTwoSpots = stateStore::compareTwoSpots,
-                onPostCommunityUpdate = stateStore::postCommunityStreetUpdate,
-                onReportCommunityUpdate = stateStore::reportCommunityStreetUpdate,
-                onOpenClipReview = stateStore::openClipReview,
-                onUnlockFreshClip = stateStore::unlockFreshClipAndWatch,
-                onOpenFreshSightingClip = stateStore::openFreshSightingClip,
-                onOpenUnlockedClip = stateStore::openUnlockedClip,
-              )
-
-              MainNavTab.EARN -> ScoutEarnRadarScreen(
-                uiState = uiState,
-                onAcceptLocationDisclosure = stateStore::acceptForegroundLocationDisclosure,
-                onToggleScoutDuty = stateStore::setScoutOnDuty,
-                onSelectRadarRadius = stateStore::updateScoutRadarRadius,
-                onClaimRequest = stateStore::claimNearbyCheck,
-                onStartCameraRecording = stateStore::openCameraStudioForAssignment,
-                onSafeWithdraw = stateStore::reportGuardAskedToStop,
-                onRetryPendingUpload = stateStore::retryPendingClipUpload,
-                onDiscardPendingUpload = stateStore::discardPendingClipUpload,
-              )
-
-              MainNavTab.REWARDS -> RewardsAndPassesWalletScreen(
-                uiState = uiState,
-                onConvertPointsToPasses = stateStore::convertPointsToCheckPasses,
-                onRedeemReward = stateStore::redeemScoutReward,
-              )
-
-              MainNavTab.ACCOUNT -> AccountAndSettingsScreen(
-                uiState = uiState,
-                onToggleDarkTheme = stateStore::toggleDarkTheme,
-                onToggleTaglish = stateStore::toggleTaglishLanguage,
-                onToggleSatelliteDefault = stateStore::toggleSatelliteMap,
-                onToggleCoarseHeatPresence = stateStore::toggleCoarseHeatPresence,
-                onUpdateDisplayName = stateStore::updateDisplayName,
-                onChangePassword = stateStore::changePassword,
-                onSuggestOutdoorSpot = stateStore::suggestPermanentOutdoorSpot,
-                onUnblockContributor = stateStore::unblockContributor,
-                onDeleteAccount = stateStore::deleteAccount,
-                onSignOut = stateStore::signOut,
-              )
-            }
-
-            TopRightNotificationBellButton(
-              unreadCount = uiState.unreadNotificationCount,
-              isSheetOpen = uiState.isNotificationSheetOpen,
-              onClick = {
-                if (uiState.isNotificationSheetOpen) {
-                  stateStore.closeNotificationSheet()
+        val safeActiveTab = PaCheckModeSwitchRules.resolveAllowedTabForMode(uiState.activeMode, uiState.activeTab)
+        Box(modifier = Modifier.fillMaxSize()) {
+          // Strict 3-tab role-specific navigation (Admin stays web-only).
+          Scaffold(
+            bottomBar = {
+              NavigationBar {
+                if (uiState.activeMode == PaCheckAppMode.REQUESTER) {
+                  NavigationBarItem(
+                    selected = safeActiveTab == MainNavTab.CHECK,
+                    onClick = { stateStore.selectMainTab(MainNavTab.CHECK) },
+                    icon = { Icon(Icons.Default.Map, contentDescription = "Check") },
+                    label = { Text("Check") },
+                  )
+                  NavigationBarItem(
+                    selected = safeActiveTab == MainNavTab.REWARDS,
+                    onClick = { stateStore.selectMainTab(MainNavTab.REWARDS) },
+                    icon = { Icon(Icons.Default.ConfirmationNumber, contentDescription = "Passes") },
+                    label = { Text("Passes") },
+                  )
+                  NavigationBarItem(
+                    selected = safeActiveTab == MainNavTab.ACCOUNT,
+                    onClick = { stateStore.selectMainTab(MainNavTab.ACCOUNT) },
+                    icon = { Icon(Icons.Default.AccountCircle, contentDescription = "Account") },
+                    label = { Text("Account") },
+                  )
                 } else {
-                  stateStore.openNotificationSheet()
+                  NavigationBarItem(
+                    selected = safeActiveTab == MainNavTab.EARN,
+                    onClick = { stateStore.selectMainTab(MainNavTab.EARN) },
+                    icon = { Icon(Icons.Default.Radar, contentDescription = "Radar") },
+                    label = { Text("Radar") },
+                  )
+                  NavigationBarItem(
+                    selected = safeActiveTab == MainNavTab.REWARDS,
+                    onClick = { stateStore.selectMainTab(MainNavTab.REWARDS) },
+                    icon = { Icon(Icons.Default.CardGiftcard, contentDescription = "Rewards") },
+                    label = { Text("Rewards") },
+                  )
+                  NavigationBarItem(
+                    selected = safeActiveTab == MainNavTab.ACCOUNT,
+                    onClick = { stateStore.selectMainTab(MainNavTab.ACCOUNT) },
+                    icon = { Icon(Icons.Default.AccountCircle, contentDescription = "Account") },
+                    label = { Text("Account") },
+                  )
                 }
-              },
+              }
+            },
+          ) { innerPadding ->
+            Box(
               modifier = Modifier
-                .align(Alignment.TopEnd)
-                .statusBarsPadding()
-                .padding(top = 10.dp, end = 12.dp),
-            )
+                .fillMaxSize()
+                .padding(bottom = innerPadding.calculateBottomPadding()),
+            ) {
+              when (safeActiveTab) {
+                MainNavTab.CHECK -> PhilippinesLiveMapScreen(
+                  uiState = uiState,
+                  onRequestSwitchMode = ::handleRequestSwitchMode,
+                  onSearchQueryChange = stateStore::updateSearchQuery,
+                  onToggleSatellite = stateStore::toggleSatelliteMap,
+                  onToggleHeatLayer = stateStore::toggleHeatZonesLayer,
+                  onToggleRestrictedLayer = stateStore::toggleRestrictedZonesLayer,
+                  onRefreshMap = { stateStore.refreshWorkspaceData() },
+                  onRecenterMyLocation = { requestAutomaticLocationWithDisclosure(recenterAfterGrant = true) },
+                  onSelectPoi = stateStore::selectApprovedSpot,
+                  onSelectSavedLocation = stateStore::selectSavedLocation,
+                  onSaveSelectedSpot = stateStore::saveSelectedSpotAsFavorite,
+                  onDeleteSavedLocation = stateStore::deleteSavedLocation,
+                  onClearSelectedSpot = stateStore::clearSelectedSpot,
+                  onTapMapCoordinate = stateStore::validateMapTapPin,
+                  onSubmitRestrictedAppeal = stateStore::submitRestrictedAreaAppeal,
+                  onDismissRestrictedAppeal = stateStore::clearRejectedPinAppealContext,
+                  onFlyToDistrict = stateStore::flyToDistrictCoordinate,
+                  onCameraFlyConsumed = stateStore::consumeCameraFlyToTarget,
+                  onLoadDirections = stateStore::loadDirectionsToSelectedSpot,
+                  onAcceptLocationDisclosure = stateStore::acceptForegroundLocationDisclosure,
+                  onSubmitCheckRequest = stateStore::submitLiveCheckRequest,
+                  onCancelOpenCheck = stateStore::cancelOpenCheckRequest,
+                  onRequestSecondAngle = stateStore::requestSecondViewingAngle,
+                  onCompareTwoSpots = stateStore::compareTwoSpots,
+                  onPostCommunityUpdate = stateStore::postCommunityStreetUpdate,
+                  onReportCommunityUpdate = stateStore::reportCommunityStreetUpdate,
+                  onOpenClipReview = stateStore::openClipReview,
+                  onUnlockFreshClip = stateStore::unlockFreshClipAndWatch,
+                  onOpenFreshSightingClip = stateStore::openFreshSightingClip,
+                  onOpenUnlockedClip = stateStore::openUnlockedClip,
+                )
+
+                MainNavTab.EARN -> ScoutEarnRadarScreen(
+                  uiState = uiState,
+                  onRequestSwitchMode = ::handleRequestSwitchMode,
+                  onSelectRadarRadius = stateStore::updateScoutRadarRadius,
+                  onClaimRequest = stateStore::claimNearbyCheck,
+                  onStartCameraRecording = stateStore::openCameraStudioForAssignment,
+                  onSafeWithdraw = stateStore::reportGuardAskedToStop,
+                  onRetryPendingUpload = stateStore::retryPendingClipUpload,
+                  onDiscardPendingUpload = stateStore::discardPendingClipUpload,
+                )
+
+                MainNavTab.REWARDS -> RewardsAndPassesWalletScreen(
+                  uiState = uiState,
+                  activeMode = uiState.activeMode,
+                  onRequestSwitchMode = ::handleRequestSwitchMode,
+                  onConvertPointsToPasses = stateStore::convertPointsToCheckPasses,
+                  onRedeemReward = stateStore::redeemScoutReward,
+                )
+
+                MainNavTab.ACCOUNT -> AccountAndSettingsScreen(
+                  uiState = uiState,
+                  onRequestSwitchMode = ::handleRequestSwitchMode,
+                  onToggleDarkTheme = stateStore::toggleDarkTheme,
+                  onToggleTaglish = stateStore::toggleTaglishLanguage,
+                  onToggleSatelliteDefault = stateStore::toggleSatelliteMap,
+                  onToggleCoarseHeatPresence = stateStore::toggleCoarseHeatPresence,
+                  onUpdateDisplayName = stateStore::updateDisplayName,
+                  onChangePassword = stateStore::changePassword,
+                  onSuggestOutdoorSpot = stateStore::suggestPermanentOutdoorSpot,
+                  onUnblockContributor = stateStore::unblockContributor,
+                  onDeleteAccount = stateStore::deleteAccount,
+                  onSignOut = stateStore::signOut,
+                )
+              }
+
+              TopRightNotificationBellButton(
+                unreadCount = uiState.unreadNotificationCount,
+                isSheetOpen = uiState.isNotificationSheetOpen,
+                onClick = {
+                  if (uiState.isNotificationSheetOpen) {
+                    stateStore.closeNotificationSheet()
+                  } else {
+                    stateStore.openNotificationSheet()
+                  }
+                },
+                modifier = Modifier
+                  .align(Alignment.TopEnd)
+                  .statusBarsPadding()
+                  .padding(top = 10.dp, end = 12.dp),
+              )
+            }
           }
+
+          RoleModeTransitionOverlay(
+            transitionEvent = uiState.activeModeTransition,
+            isTaglishLanguage = uiState.isTaglishLanguage,
+            onFinished = stateStore::clearModeTransitionAnimation,
+          )
         }
 
         if (uiState.isNotificationSheetOpen) {
@@ -380,7 +454,27 @@ private fun PaCheckMobileAppRoot(stateStore: PaCheckAppStateStore = viewModel())
               stateStore.handleNotificationClick(
                 item = item,
                 onRequestEnableLocation = { requestAutomaticLocationWithDisclosure(recenterAfterGrant = true) },
+                onRequestSwitchMode = ::handleRequestSwitchMode,
               )
+            },
+          )
+        }
+
+        if (showScoutModeLocationDisclosure) {
+          ScoutModeLocationDisclosureDialog(
+            onAccept = {
+              showScoutModeLocationDisclosure = false
+              hasDismissedAutoLocationPromptThisSession = true
+              stateStore.acceptForegroundLocationDisclosure()
+              if (hasLocationPermission()) {
+                stateStore.switchToScoutMode()
+              } else {
+                launchScoutLocationPermissionRequest()
+              }
+            },
+            onDismiss = {
+              showScoutModeLocationDisclosure = false
+              stateStore.showLocationRequiredForScoutModeError()
             },
           )
         }

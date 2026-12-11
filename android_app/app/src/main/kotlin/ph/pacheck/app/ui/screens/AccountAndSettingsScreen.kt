@@ -37,11 +37,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import ph.pacheck.app.BuildConfig
+import ph.pacheck.app.data.PaCheckAppMode
+import ph.pacheck.app.data.PaCheckModeSwitchRules
 import ph.pacheck.app.data.PaCheckUiState
+import ph.pacheck.app.ui.components.SlidingRoleModeSwitcherPill
 
 @Composable
 fun AccountAndSettingsScreen(
   uiState: PaCheckUiState,
+  onRequestSwitchMode: (PaCheckAppMode) -> Unit,
   onToggleDarkTheme: (Boolean) -> Unit,
   onToggleTaglish: (Boolean) -> Unit,
   onToggleSatelliteDefault: (Boolean) -> Unit,
@@ -291,6 +295,61 @@ fun AccountAndSettingsScreen(
           style = MaterialTheme.typography.bodySmall,
           color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
+      }
+    }
+
+    // Active Mode Switcher card (Requester <-> Scout)
+    val switchBlockReason = remember(uiState.scoutAssignments, uiState.pendingRetryUpload) {
+      PaCheckModeSwitchRules.findSwitchToRequesterBlockReason(
+        scoutAssignments = uiState.scoutAssignments,
+        hasPendingRetryUpload = uiState.pendingRetryUpload != null,
+      )
+    }
+    Card(
+      shape = RoundedCornerShape(18.dp),
+      colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+      modifier = Modifier.fillMaxWidth(),
+    ) {
+      Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.SpaceBetween,
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          Text(
+            text = if (uiState.isTaglishLanguage) "Active Mode" else "Active Mode",
+            style = MaterialTheme.typography.titleMedium,
+          )
+          Text(
+            text = if (uiState.activeMode == PaCheckAppMode.SCOUT) "Scout • On Duty" else "Requester",
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.primary,
+          )
+        }
+        SlidingRoleModeSwitcherPill(
+          activeMode = uiState.activeMode,
+          isBusy = uiState.isBusy,
+          isTaglishLanguage = uiState.isTaglishLanguage,
+          onSelectMode = onRequestSwitchMode,
+          isCompact = false,
+          modifier = Modifier.fillMaxWidth(),
+        )
+        Text(
+          text = if (uiState.activeMode == PaCheckAppMode.SCOUT) {
+            "Scout Mode keeps Radar & Rewards active so you can claim nearby street checks and earn points."
+          } else {
+            "Requester Mode lets you tap any public street on the map, send live checks, and review your clips."
+          },
+          style = MaterialTheme.typography.bodySmall,
+          color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        if (uiState.activeMode == PaCheckAppMode.SCOUT && switchBlockReason != null) {
+          Text(
+            text = switchBlockReason,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.error,
+          )
+        }
       }
     }
 

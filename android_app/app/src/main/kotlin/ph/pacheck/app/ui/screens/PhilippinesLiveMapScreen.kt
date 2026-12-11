@@ -76,6 +76,7 @@ import org.maplibre.geojson.Point
 import org.maplibre.geojson.Polygon
 import ph.pacheck.app.BuildConfig
 import ph.pacheck.app.data.ApprovedPointOfInterest
+import ph.pacheck.app.data.PaCheckAppMode
 import ph.pacheck.app.data.PaCheckDomainHelpers
 import ph.pacheck.app.data.PaCheckUiState
 import ph.pacheck.app.data.RejectedPinAppealContext
@@ -83,6 +84,7 @@ import ph.pacheck.app.data.RequesterCheckRecord
 import ph.pacheck.app.data.SavedUserLocation
 import ph.pacheck.app.data.SelectedSpotSummary
 import ph.pacheck.app.data.UnlockedClipRecord
+import ph.pacheck.app.ui.components.SlidingRoleModeSwitcherPill
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
@@ -133,6 +135,7 @@ private val PHILIPPINES_BOUNDS = LatLngBounds.from(21.35, 127.4, 4.45, 116.2)
 @Composable
 fun PhilippinesLiveMapScreen(
   uiState: PaCheckUiState,
+  onRequestSwitchMode: (PaCheckAppMode) -> Unit,
   onSearchQueryChange: (String) -> Unit,
   onToggleSatellite: (Boolean) -> Unit,
   onToggleHeatLayer: (Boolean) -> Unit,
@@ -307,12 +310,21 @@ fun PhilippinesLiveMapScreen(
         .padding(horizontal = 12.dp, vertical = 10.dp),
       verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-      Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+      SlidingRoleModeSwitcherPill(
+        activeMode = uiState.activeMode,
+        isBusy = uiState.isBusy,
+        isTaglishLanguage = uiState.isTaglishLanguage,
+        onSelectMode = onRequestSwitchMode,
+        isCompact = true,
         modifier = Modifier
           .fillMaxWidth()
           .padding(end = 56.dp),
+      )
+
+      Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        modifier = Modifier.fillMaxWidth(),
       ) {
         Surface(
           shape = RoundedCornerShape(18.dp),

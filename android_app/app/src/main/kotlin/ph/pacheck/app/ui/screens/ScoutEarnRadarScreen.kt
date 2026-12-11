@@ -1,10 +1,5 @@
 package ph.pacheck.app.ui.screens
 
-import android.Manifest
-import android.content.pm.PackageManager
-import android.os.Build
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -18,7 +13,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -39,20 +33,21 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.core.content.ContextCompat
 import ph.pacheck.app.data.NearbyOpenReconRequest
+import ph.pacheck.app.data.PaCheckAppMode
 import ph.pacheck.app.data.PaCheckDomainHelpers
+import ph.pacheck.app.data.PaCheckModeSwitchRules
 import ph.pacheck.app.data.PaCheckUiState
 import ph.pacheck.app.data.ScoutAssignmentRecord
+import ph.pacheck.app.ui.components.ScoutReadyClipBanner
+import ph.pacheck.app.ui.components.SlidingRoleModeSwitcherPill
 
 @Composable
 fun ScoutEarnRadarScreen(
   uiState: PaCheckUiState,
-  onAcceptLocationDisclosure: () -> Unit,
-  onToggleScoutDuty: (Boolean) -> Unit,
+  onRequestSwitchMode: (PaCheckAppMode) -> Unit,
   onSelectRadarRadius: (Int) -> Unit,
   onClaimRequest: (NearbyOpenReconRequest) -> Unit,
   onStartCameraRecording: (ScoutAssignmentRecord) -> Unit,
@@ -60,61 +55,9 @@ fun ScoutEarnRadarScreen(
   onRetryPendingUpload: () -> Unit,
   onDiscardPendingUpload: () -> Unit,
 ) {
-  val context = LocalContext.current
-  var showLocationDisclosureDialog by remember { mutableStateOf(false) }
   var pendingWithdrawalRequestId by remember { mutableStateOf<Int?>(null) }
-
-  val permissionLauncher = rememberLauncherForActivityResult(
-    contract = ActivityResultContracts.RequestMultiplePermissions(),
-  ) { grants ->
-    val fineGranted = grants[Manifest.permission.ACCESS_FINE_LOCATION] == true
-    val coarseGranted = grants[Manifest.permission.ACCESS_COARSE_LOCATION] == true
-    if (fineGranted || coarseGranted) {
-      onToggleScoutDuty(true)
-    }
-  }
-
-  fun requestPermissionsAndStartRadar() {
-    val hasLocation = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
-    if (hasLocation) {
-      onToggleScoutDuty(true)
-      return
-    }
-    val permissions = buildList {
-      add(Manifest.permission.ACCESS_FINE_LOCATION)
-      add(Manifest.permission.ACCESS_COARSE_LOCATION)
-      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-        add(Manifest.permission.POST_NOTIFICATIONS)
-      }
-    }.toTypedArray()
-    permissionLauncher.launch(permissions)
-  }
-
-  if (showLocationDisclosureDialog) {
-    AlertDialog(
-      onDismissRequest = { showLocationDisclosureDialog = false },
-      icon = { Icon(Icons.Default.LocationOn, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
-      title = { Text("Foreground Location Only") },
-      text = {
-        Text(
-          "PaCheck PH checks your GPS only while Scout Radar is turned On Duty with the app open, so we can show nearby street checks within 500 meters. Your location is never tracked in the background.",
-        )
-      },
-      confirmButton = {
-        Button(onClick = {
-          showLocationDisclosureDialog = false
-          onAcceptLocationDisclosure()
-          requestPermissionsAndStartRadar()
-        }) {
-          Text("Continue")
-        }
-      },
-      dismissButton = {
-        TextButton(onClick = { showLocationDisclosureDialog = false }) {
-          Text("Not now")
-        }
-      },
-    )
+  val readyClipCount = remember(uiState.requesterRequests) {
+    PaCheckModeSwitchRules.findReadyRequesterClipCount(uiState.requesterRequests)
   }
 
   Column(
@@ -125,10 +68,28 @@ fun ScoutEarnRadarScreen(
       .padding(horizontal = 16.dp, vertical = 14.dp),
     verticalArrangement = Arrangement.spacedBy(14.dp),
   ) {
+    SlidingRoleModeSwitcherPill(
+      activeMode = uiState.activeMode,
+      isBusy = uiState.isBusy,
+      isTaglishLanguage = uiState.isTaglishLanguage,
+      onSelectMode = onRequestSwitchMode,
+      isCompact = true,
+      modifier = Modifier
+        .fillMaxWidth()
+        .padding(end = 56.dp),
+    )
+
+    if (readyClipCount > 0) {
+      ScoutReadyClipBanner(
+        readyClipCount = readyClipCount,
+        isBusy = uiState.isBusy,
+        onSwitchToRequesterMode = { onRequestSwitchMode(PaCheckAppMode.REQUESTER) },
+      )
+    }
+
     Text(
       text = if (uiState.isTaglishLanguage) "Scout Radar — Kumita ng Points" else "Scout Radar — Earn Points",
       style = MaterialTheme.typography.headlineSmall,
-      modifier = Modifier.padding(end = 56.dp),
     )
 
     // On-Duty foreground radar switch card
@@ -156,14 +117,9 @@ fun ScoutEarnRadarScreen(
           }
           Switch(
             checked = uiState.isScoutOnDuty,
+            enabled = !uiState.isBusy,
             onCheckedChange = { wantOn ->
-              if (!wantOn) {
-                onToggleScoutDuty(false)
-              } else if (!uiState.hasAcceptedLocationDisclosure) {
-                showLocationDisclosureDialog = true
-              } else {
-                requestPermissionsAndStartRadar()
-              }
+              onRequestSwitchMode(if (wantOn) PaCheckAppMode.SCOUT else PaCheckAppMode.REQUESTER)
             },
           )
         }
@@ -287,7 +243,9 @@ fun ScoutEarnRadarScreen(
     }
 
     // Active claimed assignments ready for 3-second silent recording
-    val activeClaims = uiState.scoutAssignments.filter { it.requestStatus == "claimed" }
+    val activeClaims = uiState.scoutAssignments.filter {
+      it.requestStatus == "claimed" || it.requestStatus == "processing_video"
+    }
     if (activeClaims.isNotEmpty()) {
       Text("Your Claimed Checks", style = MaterialTheme.typography.titleLarge)
       activeClaims.forEach { assignment ->
@@ -398,7 +356,9 @@ fun ScoutEarnRadarScreen(
     }
 
     // Recent Scout submissions
-    val pastSubmissions = uiState.scoutAssignments.filter { it.requestStatus != "claimed" }
+    val pastSubmissions = uiState.scoutAssignments.filter {
+      it.requestStatus != "claimed" && it.requestStatus != "processing_video"
+    }
     if (pastSubmissions.isNotEmpty()) {
       Text("Recent Scout Clips", style = MaterialTheme.typography.titleMedium)
       pastSubmissions.take(5).forEach { item ->
