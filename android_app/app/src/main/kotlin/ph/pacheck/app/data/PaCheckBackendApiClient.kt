@@ -118,12 +118,23 @@ class PaCheckBackendApiClient(
     mobileNumber: String,
     otpCode: String,
     displayName: String,
+    termsAccepted: Boolean = false,
+    privacyAcknowledged: Boolean = false,
+    optionalCoarseHeatConsent: Boolean = false,
   ): MobileAuthResponse {
     val body = buildJsonObject {
       put("challenge_id", challengeId)
       put("mobile_number", mobileNumber)
       put("otp_code", otpCode)
       if (displayName.isNotBlank()) put("display_name", displayName.trim())
+      if (termsAccepted) put("terms_accepted", true)
+      if (privacyAcknowledged) put("privacy_acknowledged", true)
+      put(
+        "optional_consents",
+        buildJsonObject {
+          put("coarse_heat_presence", optionalCoarseHeatConsent)
+        },
+      )
       put("device_label", currentDeviceLabel())
     }
     val response: MobileAuthResponse = executeJsonPost("/api/verify_sms_otp.php", body, requireAuth = false)
@@ -136,18 +147,45 @@ class PaCheckBackendApiClient(
     mobileNumber: String,
     password: String,
     displayName: String = "",
+    termsAccepted: Boolean = false,
+    privacyAcknowledged: Boolean = false,
+    optionalCoarseHeatConsent: Boolean = false,
   ): MobileAuthResponse {
     val body = buildJsonObject {
       put("action", if (isRegister) "register" else "login")
       put("mobile_number", mobileNumber)
       put("password", password)
       if (isRegister && displayName.isNotBlank()) put("display_name", displayName.trim())
+      if (isRegister) {
+        put("terms_accepted", termsAccepted)
+        put("privacy_acknowledged", privacyAcknowledged)
+        put(
+          "optional_consents",
+          buildJsonObject {
+            put("coarse_heat_presence", optionalCoarseHeatConsent)
+          },
+        )
+      }
       put("client_type", "android_mobile")
       put("device_label", currentDeviceLabel())
     }
     val response: MobileAuthResponse = executeJsonPost("/api/register_or_login_user_account.php", body, requireAuth = false)
     persistRequiredTokenPair(response.mobileTokens)
     return response
+  }
+
+  suspend fun acceptUpdatedLegalDocuments(
+    termsVersionId: Int?,
+    privacyVersionId: Int?,
+  ): GenericActionMessageResponse {
+    val body = buildJsonObject {
+      put("action", "accept_updated_legal")
+      put("terms_accepted", true)
+      put("privacy_acknowledged", true)
+      if (termsVersionId != null && termsVersionId > 0) put("terms_version_id", termsVersionId)
+      if (privacyVersionId != null && privacyVersionId > 0) put("privacy_version_id", privacyVersionId)
+    }
+    return executeJsonPost("/api/legal_documents_and_consent.php", body, requireAuth = true)
   }
 
   suspend fun deleteUserAccount(

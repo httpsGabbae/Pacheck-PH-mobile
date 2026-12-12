@@ -130,6 +130,7 @@ data class PaCheckUiState(
 
   val currentUser: UserAccountSnapshot? = null,
   val scoutReputation: ScoutReputationSummary? = null,
+  val legalCompliance: UserLegalComplianceSnapshot? = null,
   val safetyStatus: SafetyStatusSnapshot = SafetyStatusSnapshot(),
   val pointsOfInterest: List<ApprovedPointOfInterest> = emptyList(),
   val restrictedZones: List<RestrictedZoneBox> = emptyList(),
@@ -402,7 +403,13 @@ class PaCheckAppStateStore(application: Application) : AndroidViewModel(applicat
     mutableUiState.update { it.copy(activeOtpChallenge = null, otpResendCooldownSeconds = 0, errorBannerMessage = null) }
   }
 
-  fun verifySmsOtpCode(otpCode: String, displayName: String) {
+  fun verifySmsOtpCode(
+    otpCode: String,
+    displayName: String,
+    termsAccepted: Boolean = false,
+    privacyAcknowledged: Boolean = false,
+    optionalCoarseHeatConsent: Boolean = false,
+  ) {
     val challenge = mutableUiState.value.activeOtpChallenge ?: return
     val cleanCode = otpCode.filter { it.isDigit() }
     if (cleanCode.length != 6) {
@@ -413,10 +420,22 @@ class PaCheckAppStateStore(application: Application) : AndroidViewModel(applicat
       mutableUiState.update { it.copy(errorBannerMessage = "Enter your display name (at least 2 characters).") }
       return
     }
+    if (!challenge.accountExists && (!termsAccepted || !privacyAcknowledged)) {
+      mutableUiState.update { it.copy(errorBannerMessage = "Please accept the Terms and acknowledge the Privacy Policy first.") }
+      return
+    }
     viewModelScope.launch {
       mutableUiState.update { it.copy(isBusy = true, errorBannerMessage = null) }
       try {
-        apiClient.verifySmsOtp(challenge.challengeId, challenge.mobileNumber, cleanCode, displayName)
+        apiClient.verifySmsOtp(
+          challengeId = challenge.challengeId,
+          mobileNumber = challenge.mobileNumber,
+          otpCode = cleanCode,
+          displayName = displayName,
+          termsAccepted = !challenge.accountExists && termsAccepted,
+          privacyAcknowledged = !challenge.accountExists && privacyAcknowledged,
+          optionalCoarseHeatConsent = optionalCoarseHeatConsent,
+        )
         mutableUiState.update {
           it.copy(
             isBusy = false,
@@ -439,6 +458,9 @@ class PaCheckAppStateStore(application: Application) : AndroidViewModel(applicat
     rawMobileInput: String,
     password: String,
     displayName: String,
+    termsAccepted: Boolean = false,
+    privacyAcknowledged: Boolean = false,
+    optionalCoarseHeatConsent: Boolean = false,
   ) {
     val trimmedIdentifier = rawMobileInput.trim()
     val isFixedAdmin = !isRegister && trimmedIdentifier.equals("admin", ignoreCase = true)
@@ -455,11 +477,23 @@ class PaCheckAppStateStore(application: Application) : AndroidViewModel(applicat
       mutableUiState.update { it.copy(errorBannerMessage = "Enter a display name (at least 2 characters).") }
       return
     }
+    if (isRegister && (!termsAccepted || !privacyAcknowledged)) {
+      mutableUiState.update { it.copy(errorBannerMessage = "Please accept the Terms and acknowledge the Privacy Policy first.") }
+      return
+    }
 
     viewModelScope.launch {
       mutableUiState.update { it.copy(isBusy = true, errorBannerMessage = null, statusBannerMessage = null) }
       try {
-        apiClient.signInOrRegisterWithPassword(isRegister, loginMobile, password, displayName)
+        apiClient.signInOrRegisterWithPassword(
+          isRegister = isRegister,
+          mobileNumber = loginMobile,
+          password = password,
+          displayName = displayName,
+          termsAccepted = isRegister && termsAccepted,
+          privacyAcknowledged = isRegister && privacyAcknowledged,
+          optionalCoarseHeatConsent = optionalCoarseHeatConsent,
+        )
         mutableUiState.update {
           it.copy(
             isBusy = false,
@@ -470,6 +504,29 @@ class PaCheckAppStateStore(application: Application) : AndroidViewModel(applicat
         }
         persistPreferences()
         refreshWorkspaceData(isInitialBootstrap = false)
+      } catch (error: Exception) {
+        mutableUiState.update { it.copy(isBusy = false, errorBannerMessage = error.message) }
+      }
+    }
+  }
+
+  fun acceptUpdatedLegalDocuments() {
+    val compliance = mutableUiState.value.legalCompliance
+    viewModelScope.launch {
+      mutableUiState.update { it.copy(isBusy = true, errorBannerMessage = null) }
+      try {
+        apiClient.acceptUpdatedLegalDocuments(
+          termsVersionId = compliance?.publishedTerms?.id,
+          privacyVersionId = compliance?.publishedPrivacy?.id,
+        )
+        mutableUiState.update {
+          it.copy(
+            isBusy = false,
+            legalCompliance = it.legalCompliance?.copy(requiresReacceptance = false),
+            statusBannerMessage = "Updated Terms and Privacy Policy accepted.",
+          )
+        }
+        refreshWorkspaceData(silentRefresh = true)
       } catch (error: Exception) {
         mutableUiState.update { it.copy(isBusy = false, errorBannerMessage = error.message) }
       }
@@ -614,6 +671,7 @@ class PaCheckAppStateStore(application: Application) : AndroidViewModel(applicat
             isScoutOnDuty = syncedScoutOnDuty,
             currentUser = account.user,
             scoutReputation = account.scoutReputation,
+            legalCompliance = account.legalCompliance,
             safetyStatus = account.safetyStatus,
             prepaidLoadCatalog = account.prepaidLoadCatalog,
             availableEgcCatalog = account.availableEgcCatalog,

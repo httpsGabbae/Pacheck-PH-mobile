@@ -1,8 +1,10 @@
 package ph.pacheck.app
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color as AndroidColor
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -12,8 +14,13 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.material.icons.Icons
@@ -22,12 +29,17 @@ import androidx.compose.material.icons.filled.CardGiftcard
 import androidx.compose.material.icons.filled.ConfirmationNumber
 import androidx.compose.material.icons.filled.Map
 import androidx.compose.material.icons.filled.Radar
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -492,6 +504,60 @@ private fun PaCheckMobileAppRoot(stateStore: PaCheckAppStateStore = viewModel())
             onDismiss = {
               showAutoLocationDisclosure = false
               hasDismissedAutoLocationPromptThisSession = true
+            },
+          )
+        }
+
+        val pendingLegal = uiState.legalCompliance
+        if (uiState.isAuthenticated && pendingLegal?.requiresReacceptance == true) {
+          var reacceptTermsChecked by remember(pendingLegal.publishedTerms?.id) { mutableStateOf(false) }
+          var reacceptPrivacyChecked by remember(pendingLegal.publishedPrivacy?.id) { mutableStateOf(false) }
+          val legalBaseUrl = BuildConfig.API_BASE_URL.trimEnd('/')
+          AlertDialog(
+            onDismissRequest = {},
+            title = { Text("Updated Terms & Privacy Policy") },
+            text = {
+              Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                  text = "Terms v${pendingLegal.publishedTerms?.version ?: "1.0.0"} and Privacy Policy v${pendingLegal.publishedPrivacy?.version ?: "1.0.0"} are now active. Please review and confirm to continue.",
+                  style = MaterialTheme.typography.bodySmall,
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                  TextButton(onClick = {
+                    runCatching { appContext.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("$legalBaseUrl/terms"))) }
+                  }) { Text("Read Terms") }
+                  TextButton(onClick = {
+                    runCatching { appContext.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("$legalBaseUrl/privacy"))) }
+                  }) { Text("Read Privacy") }
+                }
+                Row(
+                  verticalAlignment = Alignment.CenterVertically,
+                  modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { reacceptTermsChecked = !reacceptTermsChecked },
+                ) {
+                  Checkbox(checked = reacceptTermsChecked, onCheckedChange = { reacceptTermsChecked = it })
+                  Text("I accept the updated Terms and Conditions.", style = MaterialTheme.typography.bodySmall)
+                }
+                Row(
+                  verticalAlignment = Alignment.CenterVertically,
+                  modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { reacceptPrivacyChecked = !reacceptPrivacyChecked },
+                ) {
+                  Checkbox(checked = reacceptPrivacyChecked, onCheckedChange = { reacceptPrivacyChecked = it })
+                  Text("I acknowledge the updated Privacy Policy.", style = MaterialTheme.typography.bodySmall)
+                }
+              }
+            },
+            confirmButton = {
+              Button(
+                onClick = stateStore::acceptUpdatedLegalDocuments,
+                enabled = !uiState.isBusy && reacceptTermsChecked && reacceptPrivacyChecked,
+              ) { Text("Accept & Continue") }
+            },
+            dismissButton = {
+              TextButton(onClick = stateStore::signOut) { Text("Sign Out") }
             },
           )
         }

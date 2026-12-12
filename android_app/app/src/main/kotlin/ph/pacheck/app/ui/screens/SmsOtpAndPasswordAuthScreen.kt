@@ -88,9 +88,23 @@ fun SmsOtpAndPasswordAuthScreen(
   uiState: PaCheckUiState,
   onToggleDarkTheme: (Boolean) -> Unit,
   onRequestSmsOtp: (mobileNumber: String) -> Unit,
-  onVerifySmsOtp: (otpCode: String, displayName: String) -> Unit,
+  onVerifySmsOtp: (
+    otpCode: String,
+    displayName: String,
+    termsAccepted: Boolean,
+    privacyAcknowledged: Boolean,
+    optionalCoarseHeatConsent: Boolean,
+  ) -> Unit,
   onResetOtpChallenge: () -> Unit,
-  onPasswordAuthSubmit: (isRegister: Boolean, mobileNumber: String, password: String, displayName: String) -> Unit,
+  onPasswordAuthSubmit: (
+    isRegister: Boolean,
+    mobileNumber: String,
+    password: String,
+    displayName: String,
+    termsAccepted: Boolean,
+    privacyAcknowledged: Boolean,
+    optionalCoarseHeatConsent: Boolean,
+  ) -> Unit,
 ) {
   val context = LocalContext.current
 
@@ -103,7 +117,10 @@ fun SmsOtpAndPasswordAuthScreen(
   var showPasswordText by remember { mutableStateOf(false) }
   var displayNameInput by remember { mutableStateOf("") }
   var otpCodeInput by remember { mutableStateOf("") }
-  var agreedToCommunityRules by remember { mutableStateOf(uiState.hasAcceptedCommunityGuidelines) }
+  // Mandatory and optional checkboxes MUST start unchecked by default.
+  var agreedToTerms by remember { mutableStateOf(false) }
+  var acknowledgedPrivacy by remember { mutableStateOf(false) }
+  var optionalCoarseHeatConsent by remember { mutableStateOf(false) }
   var showPasswordHelp by remember { mutableStateOf(false) }
   var localFormValidationError by remember { mutableStateOf<String?>(null) }
 
@@ -284,22 +301,60 @@ fun SmsOtpAndPasswordAuthScreen(
                 border = BorderStroke(1.dp, cardBorderColor),
                 modifier = Modifier.fillMaxWidth(),
               ) {
-                Row(
-                  verticalAlignment = Alignment.CenterVertically,
+                Column(
                   modifier = Modifier
                     .fillMaxWidth()
-                    .clickable { agreedToCommunityRules = !agreedToCommunityRules }
                     .padding(horizontal = 8.dp, vertical = 8.dp),
+                  verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                  Checkbox(
-                    checked = agreedToCommunityRules,
-                    onCheckedChange = { agreedToCommunityRules = it },
-                  )
-                  Text(
-                    text = "I agree to public-street filming only, silent 3-second clips, automatic face blur, and 24-hour deletion.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                  )
+                  Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                      .fillMaxWidth()
+                      .clickable { agreedToTerms = !agreedToTerms },
+                  ) {
+                    Checkbox(
+                      checked = agreedToTerms,
+                      onCheckedChange = { agreedToTerms = it },
+                    )
+                    Text(
+                      text = "Required: I accept the Terms and Conditions (18+ for Scout Mode; ages 13–17 for Requester Mode with parent/guardian permission).",
+                      style = MaterialTheme.typography.bodySmall,
+                      color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                  }
+                  Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                      .fillMaxWidth()
+                      .clickable { acknowledgedPrivacy = !acknowledgedPrivacy },
+                  ) {
+                    Checkbox(
+                      checked = acknowledgedPrivacy,
+                      onCheckedChange = { acknowledgedPrivacy = it },
+                    )
+                    Text(
+                      text = "Required: I acknowledge reading the Privacy Policy explaining what data PaCheck PH collects and how it is protected.",
+                      style = MaterialTheme.typography.bodySmall,
+                      color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                  }
+                  Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                      .fillMaxWidth()
+                      .clickable { optionalCoarseHeatConsent = !optionalCoarseHeatConsent },
+                  ) {
+                    Checkbox(
+                      checked = optionalCoarseHeatConsent,
+                      onCheckedChange = { optionalCoarseHeatConsent = it },
+                    )
+                    Text(
+                      text = "Optional: Share approximate On-Duty Scout area activity on the coverage map (change anytime in Account).",
+                      style = MaterialTheme.typography.bodySmall,
+                      color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                  }
                 }
               }
             }
@@ -315,9 +370,17 @@ fun SmsOtpAndPasswordAuthScreen(
                   return@Button
                 }
                 localFormValidationError = null
-                onPasswordAuthSubmit(isRegisterMode, mobileOrAdminInput, passwordInput, displayNameInput)
+                onPasswordAuthSubmit(
+                  isRegisterMode,
+                  mobileOrAdminInput,
+                  passwordInput,
+                  displayNameInput,
+                  agreedToTerms,
+                  acknowledgedPrivacy,
+                  optionalCoarseHeatConsent,
+                )
               },
-              enabled = !uiState.isBusy && (!isRegisterMode || agreedToCommunityRules),
+              enabled = !uiState.isBusy && (!isRegisterMode || (agreedToTerms && acknowledgedPrivacy)),
               shape = RoundedCornerShape(13.dp),
               colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
               modifier = Modifier
@@ -440,22 +503,60 @@ fun SmsOtpAndPasswordAuthScreen(
                 border = BorderStroke(1.dp, cardBorderColor),
                 modifier = Modifier.fillMaxWidth(),
               ) {
-                Row(
-                  verticalAlignment = Alignment.CenterVertically,
+                Column(
                   modifier = Modifier
                     .fillMaxWidth()
-                    .clickable { agreedToCommunityRules = !agreedToCommunityRules }
                     .padding(horizontal = 8.dp, vertical = 8.dp),
+                  verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                  Checkbox(
-                    checked = agreedToCommunityRules,
-                    onCheckedChange = { agreedToCommunityRules = it },
-                  )
-                  Text(
-                    text = "I agree to public-street filming only, silent 3-second clips, and automatic face blur.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                  )
+                  Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                      .fillMaxWidth()
+                      .clickable { agreedToTerms = !agreedToTerms },
+                  ) {
+                    Checkbox(
+                      checked = agreedToTerms,
+                      onCheckedChange = { agreedToTerms = it },
+                    )
+                    Text(
+                      text = "Required: I accept the Terms and Conditions (18+ for Scout Mode; ages 13–17 for Requester Mode with parent/guardian permission).",
+                      style = MaterialTheme.typography.bodySmall,
+                      color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                  }
+                  Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                      .fillMaxWidth()
+                      .clickable { acknowledgedPrivacy = !acknowledgedPrivacy },
+                  ) {
+                    Checkbox(
+                      checked = acknowledgedPrivacy,
+                      onCheckedChange = { acknowledgedPrivacy = it },
+                    )
+                    Text(
+                      text = "Required: I acknowledge reading the Privacy Policy.",
+                      style = MaterialTheme.typography.bodySmall,
+                      color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                  }
+                  Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                      .fillMaxWidth()
+                      .clickable { optionalCoarseHeatConsent = !optionalCoarseHeatConsent },
+                  ) {
+                    Checkbox(
+                      checked = optionalCoarseHeatConsent,
+                      onCheckedChange = { optionalCoarseHeatConsent = it },
+                    )
+                    Text(
+                      text = "Optional: Share approximate On-Duty Scout area activity on the coverage map.",
+                      style = MaterialTheme.typography.bodySmall,
+                      color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                  }
                 }
               }
 
@@ -465,7 +566,7 @@ fun SmsOtpAndPasswordAuthScreen(
 
               Button(
                 onClick = { onRequestSmsOtp(mobileOrAdminInput) },
-                enabled = !uiState.isBusy && agreedToCommunityRules && mobileOrAdminInput.length == 11,
+                enabled = !uiState.isBusy && agreedToTerms && acknowledgedPrivacy && mobileOrAdminInput.length == 11,
                 shape = RoundedCornerShape(13.dp),
                 modifier = Modifier
                   .fillMaxWidth()
@@ -516,8 +617,16 @@ fun SmsOtpAndPasswordAuthScreen(
               }
 
               Button(
-                onClick = { onVerifySmsOtp(otpCodeInput, displayNameInput) },
-                enabled = !uiState.isBusy && otpCodeInput.length == 6,
+                onClick = {
+                  onVerifySmsOtp(
+                    otpCodeInput,
+                    displayNameInput,
+                    agreedToTerms,
+                    acknowledgedPrivacy,
+                    optionalCoarseHeatConsent,
+                  )
+                },
+                enabled = !uiState.isBusy && otpCodeInput.length == 6 && (activeChallenge.accountExists || (agreedToTerms && acknowledgedPrivacy)),
                 shape = RoundedCornerShape(13.dp),
                 modifier = Modifier
                   .fillMaxWidth()
@@ -593,7 +702,7 @@ fun SmsOtpAndPasswordAuthScreen(
         val legalBaseUrl = BuildConfig.API_BASE_URL.trimEnd('/')
         TextButton(
           onClick = {
-            runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("$legalBaseUrl/privacy.html"))) }
+            runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("$legalBaseUrl/privacy"))) }
           },
         ) {
           Text("Privacy Policy", style = MaterialTheme.typography.labelSmall)
@@ -601,7 +710,7 @@ fun SmsOtpAndPasswordAuthScreen(
         Text("•", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         TextButton(
           onClick = {
-            runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("$legalBaseUrl/terms.html"))) }
+            runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("$legalBaseUrl/terms"))) }
           },
         ) {
           Text("Terms of Service", style = MaterialTheme.typography.labelSmall)

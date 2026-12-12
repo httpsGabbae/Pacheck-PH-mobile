@@ -354,10 +354,28 @@ data class UnlockFreshClipResponse(
 )
 
 @Serializable
+data class LegalDocumentVersionSummary(
+  val id: Int = 0,
+  val version: String = "1.0.0",
+  val title: String = "",
+  @SerialName("summary_of_changes") val summaryOfChanges: String = "",
+  @SerialName("effective_at") val effectiveAt: String = "",
+  val url: String = "",
+)
+
+@Serializable
+data class UserLegalComplianceSnapshot(
+  @SerialName("published_terms") val publishedTerms: LegalDocumentVersionSummary? = null,
+  @SerialName("published_privacy") val publishedPrivacy: LegalDocumentVersionSummary? = null,
+  @SerialName("requires_reacceptance") val requiresReacceptance: Boolean = false,
+)
+
+@Serializable
 data class AccountActivityResponse(
   val authenticated: Boolean = false,
   val user: UserAccountSnapshot? = null,
   @SerialName("scout_reputation") val scoutReputation: ScoutReputationSummary? = null,
+  @SerialName("legal_compliance") val legalCompliance: UserLegalComplianceSnapshot? = null,
   @SerialName("safety_status") val safetyStatus: SafetyStatusSnapshot = SafetyStatusSnapshot(),
   @SerialName("prepaid_load_catalog") val prepaidLoadCatalog: List<PrepaidLoadCatalogItem> = emptyList(),
   @SerialName("available_egc_catalog") val availableEgcCatalog: List<AvailableVoucherCatalogItem> = emptyList(),
