@@ -25,6 +25,8 @@ data class StoredAppPreferences(
   val hasAcceptedLocationDisclosure: Boolean = false,
   val hasAcceptedCommunityGuidelines: Boolean = false,
   val readNotificationIds: Set<String> = emptySet(),
+  val hasSeenScoutModeModal: Boolean = false,
+  val hasSeenRequesterModeModal: Boolean = false,
 )
 
 /**
@@ -41,6 +43,8 @@ class EncryptedMobileSessionStorage(private val applicationContext: Context) {
   private val locationDisclosureAcceptedKey = booleanPreferencesKey("location_disclosure_accepted")
   private val communityGuidelinesAcceptedKey = booleanPreferencesKey("community_guidelines_accepted")
   private val readNotificationIdsKey = stringSetPreferencesKey("read_notification_ids")
+  private val seenModeModalScoutKey = booleanPreferencesKey("seen_mode_modal_scout")
+  private val seenModeModalRequesterKey = booleanPreferencesKey("seen_mode_modal_requester")
 
   private val aeadCipher: Aead by lazy { initializeKeystoreBackedAead() }
 
@@ -119,6 +123,8 @@ class EncryptedMobileSessionStorage(private val applicationContext: Context) {
       hasAcceptedLocationDisclosure = prefs[locationDisclosureAcceptedKey] ?: false,
       hasAcceptedCommunityGuidelines = prefs[communityGuidelinesAcceptedKey] ?: false,
       readNotificationIds = prefs[readNotificationIdsKey].orEmpty(),
+      hasSeenScoutModeModal = prefs[seenModeModalScoutKey] ?: false,
+      hasSeenRequesterModeModal = prefs[seenModeModalRequesterKey] ?: false,
     )
   }
 
@@ -130,6 +136,8 @@ class EncryptedMobileSessionStorage(private val applicationContext: Context) {
       prefs[locationDisclosureAcceptedKey] = preferences.hasAcceptedLocationDisclosure
       prefs[communityGuidelinesAcceptedKey] = preferences.hasAcceptedCommunityGuidelines
       prefs[readNotificationIdsKey] = preferences.readNotificationIds.take(200).toSet()
+      prefs[seenModeModalScoutKey] = preferences.hasSeenScoutModeModal
+      prefs[seenModeModalRequesterKey] = preferences.hasSeenRequesterModeModal
     }
   }
 

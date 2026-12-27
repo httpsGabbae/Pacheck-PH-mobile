@@ -245,6 +245,7 @@ private fun PaCheckMobileAppRoot(stateStore: PaCheckAppStateStore = viewModel())
   val homeTabForActiveMode = PaCheckModeSwitchRules.homeTabForMode(uiState.activeMode)
   BackHandler(
     enabled = uiState.isAuthenticated
+      && uiState.activeModeTransition == null
       && uiState.activeCameraTarget == null
       && uiState.activeClipReviewRequest == null
       && (uiState.selectedSpot != null || uiState.activeTab != homeTabForActiveMode),

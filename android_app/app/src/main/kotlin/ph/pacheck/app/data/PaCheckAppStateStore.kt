@@ -84,6 +84,17 @@ object PaCheckModeSwitchRules {
       else -> requestedTab
     }
   }
+
+  fun shouldShowModePopupModal(
+    targetMode: PaCheckAppMode,
+    hasSeenScoutModeModal: Boolean,
+    hasSeenRequesterModeModal: Boolean,
+  ): Boolean {
+    return when (targetMode) {
+      PaCheckAppMode.SCOUT -> !hasSeenScoutModeModal
+      PaCheckAppMode.REQUESTER -> !hasSeenRequesterModeModal
+    }
+  }
 }
 
 data class CameraRecordingTarget(
@@ -124,6 +135,8 @@ data class PaCheckUiState(
   val showRestrictedZonesLayer: Boolean = true,
   val hasAcceptedLocationDisclosure: Boolean = false,
   val hasAcceptedCommunityGuidelines: Boolean = false,
+  val hasSeenScoutModeModal: Boolean = false,
+  val hasSeenRequesterModeModal: Boolean = false,
 
   val activeOtpChallenge: SmsOtpRequestResponse? = null,
   val otpResendCooldownSeconds: Int = 0,
@@ -244,6 +257,8 @@ class PaCheckAppStateStore(application: Application) : AndroidViewModel(applicat
         showRestrictedZonesLayer = current.showRestrictedZonesLayer,
         hasAcceptedLocationDisclosure = current.hasAcceptedLocationDisclosure,
         hasAcceptedCommunityGuidelines = current.hasAcceptedCommunityGuidelines,
+        hasSeenScoutModeModal = current.hasSeenScoutModeModal,
+        hasSeenRequesterModeModal = current.hasSeenRequesterModeModal,
         readNotificationIds = current.readNotificationIds,
       )
     }
@@ -266,6 +281,8 @@ class PaCheckAppStateStore(application: Application) : AndroidViewModel(applicat
           isSatelliteMap = storedPrefs.isSatelliteMap,
           hasAcceptedLocationDisclosure = storedPrefs.hasAcceptedLocationDisclosure,
           hasAcceptedCommunityGuidelines = storedPrefs.hasAcceptedCommunityGuidelines,
+          hasSeenScoutModeModal = storedPrefs.hasSeenScoutModeModal,
+          hasSeenRequesterModeModal = storedPrefs.hasSeenRequesterModeModal,
           readNotificationIds = storedPrefs.readNotificationIds,
         )
       }
@@ -286,7 +303,17 @@ class PaCheckAppStateStore(application: Application) : AndroidViewModel(applicat
   }
 
   fun clearModeTransitionAnimation() {
-    mutableUiState.update { it.copy(activeModeTransition = null) }
+    val dismissedMode = mutableUiState.value.activeModeTransition?.targetMode
+    mutableUiState.update { current ->
+      current.copy(
+        activeModeTransition = null,
+        hasSeenScoutModeModal = current.hasSeenScoutModeModal || dismissedMode == PaCheckAppMode.SCOUT,
+        hasSeenRequesterModeModal = current.hasSeenRequesterModeModal || dismissedMode == PaCheckAppMode.REQUESTER,
+      )
+    }
+    if (dismissedMode != null) {
+      persistPreferences()
+    }
   }
 
   fun showLocationRequiredForScoutModeError() {
@@ -351,6 +378,8 @@ class PaCheckAppStateStore(application: Application) : AndroidViewModel(applicat
           hasAcceptedLocationDisclosure = state.hasAcceptedLocationDisclosure,
           hasAcceptedCommunityGuidelines = state.hasAcceptedCommunityGuidelines,
           readNotificationIds = state.readNotificationIds,
+          hasSeenScoutModeModal = state.hasSeenScoutModeModal,
+          hasSeenRequesterModeModal = state.hasSeenRequesterModeModal,
         ),
       )
     }
@@ -1272,16 +1301,26 @@ class PaCheckAppStateStore(application: Application) : AndroidViewModel(applicat
         val pollResult = apiClient.pollNearbyOpenRequests(isScoutOnDuty = true, gpsFix = gpsFix)
         radarNotifier.resetAlertedRequests()
         radarNotifier.notifyNewNearbyChecks(pollResult.nearbyOpenRequests)
-        val transitionEvent = ModeTransitionEvent(
+        val shouldOpenScoutModal = PaCheckModeSwitchRules.shouldShowModePopupModal(
           targetMode = PaCheckAppMode.SCOUT,
-          eventId = System.nanoTime(),
+          hasSeenScoutModeModal = mutableUiState.value.hasSeenScoutModeModal,
+          hasSeenRequesterModeModal = mutableUiState.value.hasSeenRequesterModeModal,
         )
+        val transitionEvent = if (shouldOpenScoutModal) {
+          ModeTransitionEvent(
+            targetMode = PaCheckAppMode.SCOUT,
+            eventId = System.nanoTime(),
+          )
+        } else {
+          null
+        }
         updateStateWithRebuiltNotifications { state ->
           state.copy(
             isBusy = false,
             activeMode = PaCheckAppMode.SCOUT,
             activeTab = MainNavTab.EARN,
             activeModeTransition = transitionEvent,
+            hasSeenScoutModeModal = true,
             isScoutOnDuty = true,
             selectedSpot = null,
             currentUser = state.currentUser?.copy(isScoutOnDuty = true),
@@ -1290,6 +1329,9 @@ class PaCheckAppStateStore(application: Application) : AndroidViewModel(applicat
             errorBannerMessage = null,
             statusBannerMessage = "Scout Mode active. Foreground radar is scanning nearby streets.",
           )
+        }
+        if (shouldOpenScoutModal) {
+          persistPreferences()
         }
         startForegroundRadarPollingLoop()
       } catch (error: Exception) {
@@ -1330,22 +1372,35 @@ class PaCheckAppStateStore(application: Application) : AndroidViewModel(applicat
         apiClient.pollNearbyOpenRequests(isScoutOnDuty = false, gpsFix = null)
         stopScoutDutyLoop()
         stopForegroundLiveLocationTracking()
-        val transitionEvent = ModeTransitionEvent(
+        val shouldOpenRequesterModal = PaCheckModeSwitchRules.shouldShowModePopupModal(
           targetMode = PaCheckAppMode.REQUESTER,
-          eventId = System.nanoTime(),
+          hasSeenScoutModeModal = mutableUiState.value.hasSeenScoutModeModal,
+          hasSeenRequesterModeModal = mutableUiState.value.hasSeenRequesterModeModal,
         )
+        val transitionEvent = if (shouldOpenRequesterModal) {
+          ModeTransitionEvent(
+            targetMode = PaCheckAppMode.REQUESTER,
+            eventId = System.nanoTime(),
+          )
+        } else {
+          null
+        }
         updateStateWithRebuiltNotifications { state ->
           state.copy(
             isBusy = false,
             activeMode = PaCheckAppMode.REQUESTER,
             activeTab = MainNavTab.CHECK,
             activeModeTransition = transitionEvent,
+            hasSeenRequesterModeModal = true,
             isScoutOnDuty = false,
             currentUser = state.currentUser?.copy(isScoutOnDuty = false),
             nearbyOpenRequests = emptyList(),
             errorBannerMessage = null,
             statusBannerMessage = "Requester Mode active. Tap any public street to check.",
           )
+        }
+        if (shouldOpenRequesterModal) {
+          persistPreferences()
         }
       } catch (error: Exception) {
         mutableUiState.update {

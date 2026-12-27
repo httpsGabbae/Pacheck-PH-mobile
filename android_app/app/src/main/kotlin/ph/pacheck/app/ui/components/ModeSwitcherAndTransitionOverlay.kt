@@ -1,11 +1,17 @@
 package ph.pacheck.app.ui.components
 
 import android.provider.Settings
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
@@ -26,8 +32,11 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Radar
@@ -37,6 +46,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -61,6 +71,7 @@ import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import ph.pacheck.app.data.ModeTransitionEvent
 import ph.pacheck.app.data.PaCheckAppMode
@@ -315,41 +326,59 @@ fun RoleModeTransitionOverlay(
 ) {
   if (transitionEvent == null) return
 
+  BackHandler(enabled = true) {
+    onFinished()
+  }
+
   val context = LocalContext.current
   val animatorDurationScale = remember(context, transitionEvent.eventId) {
     runCatching {
       Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f)
     }.getOrDefault(1f)
   }
+  val isReducedMotion = animatorDurationScale <= 0f
 
-  if (animatorDurationScale <= 0f) {
-    LaunchedEffect(transitionEvent.eventId) {
-      onFinished()
+  val entranceProgress = remember(transitionEvent.eventId) { Animatable(if (isReducedMotion) 1f else 0f) }
+  LaunchedEffect(transitionEvent.eventId, isReducedMotion) {
+    if (isReducedMotion) {
+      entranceProgress.snapTo(1f)
+    } else {
+      entranceProgress.snapTo(0f)
+      entranceProgress.animateTo(
+        targetValue = 1f,
+        animationSpec = tween(durationMillis = 650, easing = FastOutSlowInEasing),
+      )
     }
-    return
   }
 
-  val progress = remember(transitionEvent.eventId) { Animatable(0f) }
-  LaunchedEffect(transitionEvent.eventId) {
-    progress.snapTo(0f)
-    progress.animateTo(
+  val ambientCycle = if (isReducedMotion) {
+    0.55f
+  } else {
+    val infiniteTransition = rememberInfiniteTransition(label = "mode_modal_emblem_cycle")
+    val animatedCycle by infiniteTransition.animateFloat(
+      initialValue = 0f,
       targetValue = 1f,
-      animationSpec = tween(durationMillis = 650, easing = FastOutSlowInEasing),
+      animationSpec = infiniteRepeatable(
+        animation = tween(durationMillis = 1800, easing = LinearEasing),
+        repeatMode = RepeatMode.Restart,
+      ),
+      label = "mode_modal_emblem_phase",
     )
-    onFinished()
+    animatedCycle
   }
 
-  val t = progress.value
-  val overlayAlpha = when {
-    t < 0.14f -> (t / 0.14f).coerceIn(0f, 1f)
-    t > 0.78f -> ((1f - t) / 0.22f).coerceIn(0f, 1f)
-    else -> 1f
-  }
+  val t = entranceProgress.value
   val isEnteringScout = transitionEvent.targetMode == PaCheckAppMode.SCOUT
   val scrimColor = if (isEnteringScout) {
-    Color(0xFF061B14).copy(alpha = 0.86f * overlayAlpha)
+    Color(0xFF04140E).copy(alpha = 0.72f)
   } else {
-    PaCheckObsidian.copy(alpha = 0.82f * overlayAlpha)
+    PaCheckObsidian.copy(alpha = 0.70f)
+  }
+  val modalCardColor = if (isEnteringScout) Color(0xFF0B251B) else Color(0xFF141B18)
+  val modalBorderColor = if (isEnteringScout) {
+    Color(0xFF34D399).copy(alpha = 0.45f)
+  } else {
+    PaCheckCrispWhite.copy(alpha = 0.18f)
   }
 
   Box(
@@ -361,243 +390,277 @@ fun RoleModeTransitionOverlay(
         interactionSource = remember { MutableInteractionSource() },
         indication = null,
       ) {
-        onFinished()
+        // Consume background taps; modal closes only via top-right X button or system back.
       },
   ) {
-    Column(
-      horizontalAlignment = Alignment.CenterHorizontally,
-      verticalArrangement = Arrangement.spacedBy(16.dp),
-      modifier = Modifier.padding(24.dp),
+    Surface(
+      shape = RoundedCornerShape(26.dp),
+      color = modalCardColor,
+      border = BorderStroke(1.2.dp, modalBorderColor),
+      shadowElevation = 14.dp,
+      modifier = Modifier
+        .padding(horizontal = 24.dp)
+        .widthIn(max = 340.dp)
+        .fillMaxWidth(),
     ) {
-      Canvas(modifier = Modifier.size(210.dp)) {
-        val center = Offset(size.width / 2f, size.height / 2f)
-        val maxRadius = size.minDimension * 0.46f
-
-        if (isEnteringScout) {
-          val emeraldBright = Color(0xFF34D399)
-          // Three staggered expanding emerald radar rings
-          for (ringIndex in 0 until 3) {
-            val ringProgress = ((t * 1.35f) - ringIndex * 0.22f).coerceIn(0f, 1f)
-            if (ringProgress > 0f) {
-              val ringRadius = maxRadius * (0.24f + 0.76f * ringProgress)
-              val ringAlpha = (1f - ringProgress) * 0.75f * overlayAlpha
-              drawCircle(
-                color = emeraldBright.copy(alpha = ringAlpha),
-                radius = ringRadius,
-                center = center,
-                style = Stroke(width = (3.4f - 1.6f * ringProgress).dp.toPx()),
-              )
-            }
-          }
-
-          // Sweeping radar beam arc
-          val sweepStartAngle = -90f + (t * 320f)
-          drawArc(
-            brush = Brush.sweepGradient(
-              colors = listOf(
-                Color.Transparent,
-                emeraldBright.copy(alpha = 0.35f * overlayAlpha),
-                emeraldBright.copy(alpha = 0.85f * overlayAlpha),
-              ),
-              center = center,
-            ),
-            startAngle = sweepStartAngle,
-            sweepAngle = 110f,
-            useCenter = true,
-            topLeft = Offset(center.x - maxRadius * 0.78f, center.y - maxRadius * 0.78f),
-            size = Size(maxRadius * 1.56f, maxRadius * 1.56f),
-          )
-
-          // Camera viewfinder corner brackets snapping inward
-          val bracketSnap = 1f + (1f - t).coerceIn(0f, 1f) * 0.28f
-          val halfBox = maxRadius * 0.56f * bracketSnap
-          val cornerLen = 18.dp.toPx()
-          val bracketStroke = 3.dp.toPx()
-          val bracketColor = emeraldBright.copy(alpha = 0.92f * overlayAlpha)
-
-          val corners = listOf(
-            Pair(Offset(center.x - halfBox, center.y - halfBox), Pair(1f, 1f)),
-            Pair(Offset(center.x + halfBox, center.y - halfBox), Pair(-1f, 1f)),
-            Pair(Offset(center.x - halfBox, center.y + halfBox), Pair(1f, -1f)),
-            Pair(Offset(center.x + halfBox, center.y + halfBox), Pair(-1f, -1f)),
-          )
-          for ((cornerPoint, dirs) in corners) {
-            drawLine(
-              color = bracketColor,
-              start = cornerPoint,
-              end = Offset(cornerPoint.x + cornerLen * dirs.first, cornerPoint.y),
-              strokeWidth = bracketStroke,
-              cap = StrokeCap.Round,
-            )
-            drawLine(
-              color = bracketColor,
-              start = cornerPoint,
-              end = Offset(cornerPoint.x, cornerPoint.y + cornerLen * dirs.second),
-              strokeWidth = bracketStroke,
-              cap = StrokeCap.Round,
-            )
-          }
-
-          // Center emerald emblem + stylized Scout walking figure
-          val emblemRadius = 32.dp.toPx()
-          drawCircle(
-            color = PaCheckEmerald.copy(alpha = 0.96f * overlayAlpha),
-            radius = emblemRadius,
-            center = center,
-          )
-          drawCircle(
-            color = PaCheckCrispWhite.copy(alpha = 0.35f * overlayAlpha),
-            radius = emblemRadius,
-            center = center,
-            style = Stroke(width = 2.dp.toPx()),
-          )
-          val strideSwing = sin(t * PI.toFloat() * 4f) * 4.dp.toPx()
-          val figColor = PaCheckCrispWhite.copy(alpha = overlayAlpha)
-          drawCircle(
-            color = figColor,
-            radius = 5.5.dp.toPx(),
-            center = Offset(center.x, center.y - 13.dp.toPx()),
-          )
-          drawLine(
-            color = figColor,
-            start = Offset(center.x, center.y - 6.dp.toPx()),
-            end = Offset(center.x, center.y + 6.dp.toPx()),
-            strokeWidth = 3.2.dp.toPx(),
-            cap = StrokeCap.Round,
-          )
-          drawLine(
-            color = figColor,
-            start = Offset(center.x, center.y - 2.dp.toPx()),
-            end = Offset(center.x - 8.dp.toPx(), center.y + 3.dp.toPx() + strideSwing * 0.4f),
-            strokeWidth = 2.6.dp.toPx(),
-            cap = StrokeCap.Round,
-          )
-          drawLine(
-            color = figColor,
-            start = Offset(center.x, center.y - 2.dp.toPx()),
-            end = Offset(center.x + 8.dp.toPx(), center.y + 3.dp.toPx() - strideSwing * 0.4f),
-            strokeWidth = 2.6.dp.toPx(),
-            cap = StrokeCap.Round,
-          )
-          drawLine(
-            color = figColor,
-            start = Offset(center.x, center.y + 6.dp.toPx()),
-            end = Offset(center.x - 6.dp.toPx() - strideSwing * 0.5f, center.y + 17.dp.toPx()),
-            strokeWidth = 3.dp.toPx(),
-            cap = StrokeCap.Round,
-          )
-          drawLine(
-            color = figColor,
-            start = Offset(center.x, center.y + 6.dp.toPx()),
-            end = Offset(center.x + 6.dp.toPx() + strideSwing * 0.5f, center.y + 17.dp.toPx()),
-            strokeWidth = 3.dp.toPx(),
-            cap = StrokeCap.Round,
-          )
-        } else {
-          // Entering Requester Mode: street ripple + animated map-pin drop + check lens
-          val landingPoint = Offset(center.x, center.y + 24.dp.toPx())
-          val emeraldTint = Color(0xFF34D399)
-
-          // Expanding street ripples after pin touch-down
-          val ripplePhase = ((t - 0.22f) / 0.78f).coerceIn(0f, 1f)
-          for (rippleIndex in 0 until 2) {
-            val singleRipple = (ripplePhase * 1.25f - rippleIndex * 0.26f).coerceIn(0f, 1f)
-            if (singleRipple > 0f) {
-              val rx = maxRadius * (0.22f + 0.78f * singleRipple)
-              val ry = rx * 0.38f
-              val rippleAlpha = (1f - singleRipple) * 0.75f * overlayAlpha
-              drawOval(
-                color = emeraldTint.copy(alpha = rippleAlpha),
-                topLeft = Offset(landingPoint.x - rx, landingPoint.y - ry),
-                size = Size(rx * 2f, ry * 2f),
-                style = Stroke(width = 2.6.dp.toPx()),
-              )
-            }
-          }
-
-          // Subtle street ground dot
-          drawOval(
-            color = PaCheckCrispWhite.copy(alpha = 0.25f * overlayAlpha),
-            topLeft = Offset(landingPoint.x - 16.dp.toPx(), landingPoint.y - 5.dp.toPx()),
-            size = Size(32.dp.toPx(), 10.dp.toPx()),
-          )
-
-          // Animated map-pin drop with crisp landing settle
-          val dropProgress = (t / 0.42f).coerceIn(0f, 1f)
-          val bounceOffset = if (dropProgress < 1f) {
-            val inv = 1f - dropProgress
-            -68.dp.toPx() * inv * inv
-          } else {
-            val settle = ((t - 0.42f) / 0.26f).coerceIn(0f, 1f)
-            -sin(settle * PI.toFloat()) * 6.dp.toPx()
-          }
-          val pinTipY = landingPoint.y + bounceOffset
-          val pinHeadCenter = Offset(center.x, pinTipY - 34.dp.toPx())
-          val pinHeadRadius = 24.dp.toPx()
-
-          val pinPath = Path().apply {
-            moveTo(center.x, pinTipY)
-            lineTo(pinHeadCenter.x - pinHeadRadius * 0.78f, pinHeadCenter.y + pinHeadRadius * 0.56f)
-            lineTo(pinHeadCenter.x + pinHeadRadius * 0.78f, pinHeadCenter.y + pinHeadRadius * 0.56f)
-            close()
-          }
-          drawPath(path = pinPath, color = PaCheckEmerald.copy(alpha = overlayAlpha))
-          drawCircle(
-            color = PaCheckEmerald.copy(alpha = overlayAlpha),
-            radius = pinHeadRadius,
-            center = pinHeadCenter,
-          )
-          drawCircle(
-            color = PaCheckCrispWhite.copy(alpha = overlayAlpha),
-            radius = pinHeadRadius * 0.48f,
-            center = pinHeadCenter,
-          )
-          drawCircle(
-            color = PaCheckEmerald.copy(alpha = overlayAlpha),
-            radius = pinHeadRadius * 0.22f,
-            center = pinHeadCenter,
-          )
-        }
-      }
-
-      Surface(
-        shape = RoundedCornerShape(50),
-        color = if (isEnteringScout) {
-          PaCheckEmerald.copy(alpha = 0.96f * overlayAlpha)
-        } else {
-          PaCheckCrispWhite.copy(alpha = 0.96f * overlayAlpha)
-        },
-        shadowElevation = 6.dp,
-      ) {
-        Row(
-          verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.spacedBy(8.dp),
-          modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp),
+      Box(modifier = Modifier.fillMaxWidth()) {
+        Surface(
+          shape = CircleShape,
+          color = PaCheckCrispWhite.copy(alpha = 0.12f),
+          modifier = Modifier
+            .align(Alignment.TopEnd)
+            .padding(top = 12.dp, end = 12.dp)
+            .size(44.dp),
         ) {
-          Icon(
-            imageVector = if (isEnteringScout) Icons.Default.Videocam else Icons.Default.Search,
-            contentDescription = null,
-            tint = if (isEnteringScout) PaCheckCrispWhite else PaCheckEmerald,
-            modifier = Modifier.size(18.dp),
-          )
+          IconButton(
+            onClick = onFinished,
+            modifier = Modifier.fillMaxSize(),
+          ) {
+            Icon(
+              imageVector = Icons.Default.Close,
+              contentDescription = "Close",
+              tint = PaCheckCrispWhite,
+              modifier = Modifier.size(20.dp),
+            )
+          }
+        }
+
+        Column(
+          horizontalAlignment = Alignment.CenterHorizontally,
+          verticalArrangement = Arrangement.spacedBy(14.dp),
+          modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = 22.dp, end = 22.dp, top = 30.dp, bottom = 24.dp),
+        ) {
+          Canvas(modifier = Modifier.size(190.dp)) {
+            val center = Offset(size.width / 2f, size.height / 2f)
+            val maxRadius = size.minDimension * 0.46f
+
+            if (isEnteringScout) {
+              val emeraldBright = Color(0xFF34D399)
+              for (ringIndex in 0 until 3) {
+                val ringProgress = ((ambientCycle + ringIndex * 0.33f) % 1f)
+                val ringRadius = maxRadius * (0.24f + 0.76f * ringProgress)
+                val ringAlpha = (1f - ringProgress) * 0.72f
+                drawCircle(
+                  color = emeraldBright.copy(alpha = ringAlpha),
+                  radius = ringRadius,
+                  center = center,
+                  style = Stroke(width = (3.2f - 1.5f * ringProgress).dp.toPx()),
+                )
+              }
+
+              val sweepStartAngle = -90f + (ambientCycle * 360f)
+              drawArc(
+                brush = Brush.sweepGradient(
+                  colors = listOf(
+                    Color.Transparent,
+                    emeraldBright.copy(alpha = 0.32f),
+                    emeraldBright.copy(alpha = 0.80f),
+                  ),
+                  center = center,
+                ),
+                startAngle = sweepStartAngle,
+                sweepAngle = 110f,
+                useCenter = true,
+                topLeft = Offset(center.x - maxRadius * 0.78f, center.y - maxRadius * 0.78f),
+                size = Size(maxRadius * 1.56f, maxRadius * 1.56f),
+              )
+
+              val bracketSnap = 1f + (1f - t).coerceIn(0f, 1f) * 0.25f
+              val halfBox = maxRadius * 0.56f * bracketSnap
+              val cornerLen = 16.dp.toPx()
+              val bracketStroke = 3.dp.toPx()
+              val bracketColor = emeraldBright.copy(alpha = 0.92f)
+
+              val corners = listOf(
+                Pair(Offset(center.x - halfBox, center.y - halfBox), Pair(1f, 1f)),
+                Pair(Offset(center.x + halfBox, center.y - halfBox), Pair(-1f, 1f)),
+                Pair(Offset(center.x - halfBox, center.y + halfBox), Pair(1f, -1f)),
+                Pair(Offset(center.x + halfBox, center.y + halfBox), Pair(-1f, -1f)),
+              )
+              for ((cornerPoint, dirs) in corners) {
+                drawLine(
+                  color = bracketColor,
+                  start = cornerPoint,
+                  end = Offset(cornerPoint.x + cornerLen * dirs.first, cornerPoint.y),
+                  strokeWidth = bracketStroke,
+                  cap = StrokeCap.Round,
+                )
+                drawLine(
+                  color = bracketColor,
+                  start = cornerPoint,
+                  end = Offset(cornerPoint.x, cornerPoint.y + cornerLen * dirs.second),
+                  strokeWidth = bracketStroke,
+                  cap = StrokeCap.Round,
+                )
+              }
+
+              val emblemRadius = 30.dp.toPx()
+              drawCircle(
+                color = PaCheckEmerald,
+                radius = emblemRadius,
+                center = center,
+              )
+              drawCircle(
+                color = PaCheckCrispWhite.copy(alpha = 0.35f),
+                radius = emblemRadius,
+                center = center,
+                style = Stroke(width = 2.dp.toPx()),
+              )
+              val strideSwing = if (isReducedMotion) 0f else sin(ambientCycle * PI.toFloat() * 4f) * 3.5.dp.toPx()
+              val figColor = PaCheckCrispWhite
+              drawCircle(
+                color = figColor,
+                radius = 5.2.dp.toPx(),
+                center = Offset(center.x, center.y - 12.dp.toPx()),
+              )
+              drawLine(
+                color = figColor,
+                start = Offset(center.x, center.y - 5.5.dp.toPx()),
+                end = Offset(center.x, center.y + 5.5.dp.toPx()),
+                strokeWidth = 3.dp.toPx(),
+                cap = StrokeCap.Round,
+              )
+              drawLine(
+                color = figColor,
+                start = Offset(center.x, center.y - 2.dp.toPx()),
+                end = Offset(center.x - 7.5.dp.toPx(), center.y + 3.dp.toPx() + strideSwing * 0.4f),
+                strokeWidth = 2.5.dp.toPx(),
+                cap = StrokeCap.Round,
+              )
+              drawLine(
+                color = figColor,
+                start = Offset(center.x, center.y - 2.dp.toPx()),
+                end = Offset(center.x + 7.5.dp.toPx(), center.y + 3.dp.toPx() - strideSwing * 0.4f),
+                strokeWidth = 2.5.dp.toPx(),
+                cap = StrokeCap.Round,
+              )
+              drawLine(
+                color = figColor,
+                start = Offset(center.x, center.y + 5.5.dp.toPx()),
+                end = Offset(center.x - 5.5.dp.toPx() - strideSwing * 0.5f, center.y + 16.dp.toPx()),
+                strokeWidth = 2.8.dp.toPx(),
+                cap = StrokeCap.Round,
+              )
+              drawLine(
+                color = figColor,
+                start = Offset(center.x, center.y + 5.5.dp.toPx()),
+                end = Offset(center.x + 5.5.dp.toPx() + strideSwing * 0.5f, center.y + 16.dp.toPx()),
+                strokeWidth = 2.8.dp.toPx(),
+                cap = StrokeCap.Round,
+              )
+            } else {
+              val landingPoint = Offset(center.x, center.y + 22.dp.toPx())
+              val emeraldTint = Color(0xFF34D399)
+
+              for (rippleIndex in 0 until 2) {
+                val singleRipple = ((ambientCycle + rippleIndex * 0.5f) % 1f)
+                val rx = maxRadius * (0.22f + 0.78f * singleRipple)
+                val ry = rx * 0.38f
+                val rippleAlpha = (1f - singleRipple) * 0.72f
+                drawOval(
+                  color = emeraldTint.copy(alpha = rippleAlpha),
+                  topLeft = Offset(landingPoint.x - rx, landingPoint.y - ry),
+                  size = Size(rx * 2f, ry * 2f),
+                  style = Stroke(width = 2.4.dp.toPx()),
+                )
+              }
+
+              drawOval(
+                color = PaCheckCrispWhite.copy(alpha = 0.25f),
+                topLeft = Offset(landingPoint.x - 16.dp.toPx(), landingPoint.y - 5.dp.toPx()),
+                size = Size(32.dp.toPx(), 10.dp.toPx()),
+              )
+
+              val dropProgress = (t / 0.48f).coerceIn(0f, 1f)
+              val bounceOffset = if (isReducedMotion) {
+                0f
+              } else if (dropProgress < 1f) {
+                val inv = 1f - dropProgress
+                -60.dp.toPx() * inv * inv
+              } else {
+                val settle = ((t - 0.48f) / 0.32f).coerceIn(0f, 1f)
+                -sin(settle * PI.toFloat()) * 5.dp.toPx()
+              }
+              val pinTipY = landingPoint.y + bounceOffset
+              val pinHeadCenter = Offset(center.x, pinTipY - 32.dp.toPx())
+              val pinHeadRadius = 23.dp.toPx()
+
+              val pinPath = Path().apply {
+                moveTo(center.x, pinTipY)
+                lineTo(pinHeadCenter.x - pinHeadRadius * 0.78f, pinHeadCenter.y + pinHeadRadius * 0.56f)
+                lineTo(pinHeadCenter.x + pinHeadRadius * 0.78f, pinHeadCenter.y + pinHeadRadius * 0.56f)
+                close()
+              }
+              drawPath(path = pinPath, color = PaCheckEmerald)
+              drawCircle(
+                color = PaCheckEmerald,
+                radius = pinHeadRadius,
+                center = pinHeadCenter,
+              )
+              drawCircle(
+                color = PaCheckCrispWhite,
+                radius = pinHeadRadius * 0.48f,
+                center = pinHeadCenter,
+              )
+              drawCircle(
+                color = PaCheckEmerald,
+                radius = pinHeadRadius * 0.22f,
+                center = pinHeadCenter,
+              )
+            }
+          }
+
+          Surface(
+            shape = RoundedCornerShape(50),
+            color = if (isEnteringScout) PaCheckEmerald else PaCheckCrispWhite,
+            shadowElevation = 4.dp,
+          ) {
+            Row(
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(8.dp),
+              modifier = Modifier.padding(horizontal = 16.dp, vertical = 9.dp),
+            ) {
+              Icon(
+                imageVector = if (isEnteringScout) Icons.Default.Videocam else Icons.Default.Search,
+                contentDescription = null,
+                tint = if (isEnteringScout) PaCheckCrispWhite else PaCheckEmerald,
+                modifier = Modifier.size(18.dp),
+              )
+              Text(
+                text = if (isEnteringScout) {
+                  "Scout Mode Active • Radar On"
+                } else {
+                  "Requester Mode • Tap Any Street"
+                },
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.Bold,
+                color = if (isEnteringScout) PaCheckCrispWhite else PaCheckObsidian,
+              )
+            }
+          }
+
           Text(
             text = if (isEnteringScout) {
-              "Scout Mode Active • Radar On"
+              if (isTaglishLanguage) {
+                "Bukas na ang Scout Radar. Tanggapin ang malapit na street checks para kumita ng Scout Points."
+              } else {
+                "Scout Radar is live. Claim nearby street checks and film 3-second silent clips to earn Scout Points."
+              }
             } else {
-              "Requester Mode • Tap Any Street"
+              if (isTaglishLanguage) {
+                "Puwede ka nang mag-tap ng kahit anong pampublikong kalsada para magpa-check o manood ng clips."
+              } else {
+                "Tap any public street on the map to send a live check request or watch your street clips."
+              }
             },
-            style = MaterialTheme.typography.titleSmall,
-            fontWeight = FontWeight.Bold,
-            color = if (isEnteringScout) PaCheckCrispWhite else PaCheckObsidian,
+            style = MaterialTheme.typography.bodySmall,
+            textAlign = TextAlign.Center,
+            color = PaCheckCrispWhite.copy(alpha = 0.84f),
           )
         }
       }
-
-      Text(
-        text = if (isTaglishLanguage) "I-tap para laktawan" else "Tap anywhere to skip",
-        style = MaterialTheme.typography.labelSmall,
-        color = PaCheckCrispWhite.copy(alpha = 0.68f * overlayAlpha),
-      )
     }
   }
 }

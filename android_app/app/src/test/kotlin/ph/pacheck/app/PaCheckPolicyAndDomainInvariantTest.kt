@@ -493,6 +493,43 @@ class PaCheckPolicyAndDomainInvariantTest {
       RequesterCheckRecord(reconRequestId = 3, requestStatus = "approved", hasPlayableVideo = 1),
     )
     assertEquals(2, PaCheckModeSwitchRules.findReadyRequesterClipCount(requesterClips))
+
+    // One-time-per-mode popup modal rules: show once per unseen mode, never re-show once seen.
+    assertTrue(
+      PaCheckModeSwitchRules.shouldShowModePopupModal(
+        targetMode = PaCheckAppMode.SCOUT,
+        hasSeenScoutModeModal = false,
+        hasSeenRequesterModeModal = false,
+      ),
+    )
+    assertFalse(
+      PaCheckModeSwitchRules.shouldShowModePopupModal(
+        targetMode = PaCheckAppMode.SCOUT,
+        hasSeenScoutModeModal = true,
+        hasSeenRequesterModeModal = false,
+      ),
+    )
+    assertTrue(
+      PaCheckModeSwitchRules.shouldShowModePopupModal(
+        targetMode = PaCheckAppMode.REQUESTER,
+        hasSeenScoutModeModal = true,
+        hasSeenRequesterModeModal = false,
+      ),
+    )
+    assertFalse(
+      PaCheckModeSwitchRules.shouldShowModePopupModal(
+        targetMode = PaCheckAppMode.REQUESTER,
+        hasSeenScoutModeModal = true,
+        hasSeenRequesterModeModal = true,
+      ),
+    )
+
+    // Popup modal must close manually via X button / BackHandler without tap-to-skip copy.
+    val modalOverlaySource = locateAppFile("src/main/kotlin/ph/pacheck/app/ui/components/ModeSwitcherAndTransitionOverlay.kt").readText()
+    assertTrue(modalOverlaySource.contains("Icons.Default.Close"))
+    assertTrue(modalOverlaySource.contains("contentDescription = \"Close\""))
+    assertTrue(modalOverlaySource.contains("BackHandler(enabled = true)"))
+    assertFalse(modalOverlaySource.contains("Tap anywhere to skip"))
   }
 
   private fun locateAppFile(relativePath: String): File {

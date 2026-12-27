@@ -92,3 +92,20 @@ Tap the top-right notification bell on any tab to see prioritized real-time upda
 - **No Photo or Video Library Access:** The app never reads your personal gallery; all clips are captured live in-app and temporary local cache files are cleaned up automatically.
 - **Private & Restricted Area Protection:** Tapping a private residential lot, gated subdivision, school, hospital, or restricted compound is automatically blocked, with an option to submit a public-street appeal if a public road was misclassified.
 - **Automatic 24-Hour Clip Deletion:** Every street clip expires and deletes automatically after 24 hours, and disputing a clip immediately revokes playback for all viewers.
+
+---
+
+## Building for Render Beta vs. Production (`https://pacheck.ph`)
+
+The Android app reads `-PPCPH_RELEASE_API_BASE_URL` at release build time (defaulting to `https://pacheck.ph`):
+
+- **Render Beta Subdomain:**
+  ```powershell
+  .\gradlew assembleRelease -PPCPH_RELEASE_API_BASE_URL="https://<your-service>.onrender.com"
+  ```
+- **Production Custom Domain (`https://pacheck.ph`):**
+  ```powershell
+  .\gradlew assembleRelease
+  ```
+
+*(Requires JDK 17. See `PaCheck PH/docs/render_hosting_deployment_and_railway_cutover_guide.md` for full Render hosting and Phase 2 persistence details.)*
