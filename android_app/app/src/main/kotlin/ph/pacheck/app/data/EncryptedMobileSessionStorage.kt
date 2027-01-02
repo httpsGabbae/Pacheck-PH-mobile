@@ -27,6 +27,7 @@ data class StoredAppPreferences(
   val readNotificationIds: Set<String> = emptySet(),
   val hasSeenScoutModeModal: Boolean = false,
   val hasSeenRequesterModeModal: Boolean = false,
+  val fcmRegistrationToken: String = "",
 )
 
 /**
@@ -45,6 +46,7 @@ class EncryptedMobileSessionStorage(private val applicationContext: Context) {
   private val readNotificationIdsKey = stringSetPreferencesKey("read_notification_ids")
   private val seenModeModalScoutKey = booleanPreferencesKey("seen_mode_modal_scout")
   private val seenModeModalRequesterKey = booleanPreferencesKey("seen_mode_modal_requester")
+  private val encryptedFcmTokenKey = stringPreferencesKey("encrypted_fcm_registration_token")
 
   private val aeadCipher: Aead by lazy { initializeKeystoreBackedAead() }
 
@@ -114,6 +116,21 @@ class EncryptedMobileSessionStorage(private val applicationContext: Context) {
     }
   }
 
+  suspend fun saveFcmRegistrationToken(fcmToken: String) {
+    applicationContext.pacheckSecurePreferencesStore.edit { prefs ->
+      if (fcmToken.isBlank()) {
+        prefs.remove(encryptedFcmTokenKey)
+      } else {
+        prefs[encryptedFcmTokenKey] = encryptSecretValue(fcmToken.trim(), "fcm_registration_token")
+      }
+    }
+  }
+
+  suspend fun loadFcmRegistrationToken(): String {
+    val prefs = applicationContext.pacheckSecurePreferencesStore.data.first()
+    return decryptSecretValue(prefs[encryptedFcmTokenKey], "fcm_registration_token")
+  }
+
   suspend fun loadPreferences(): StoredAppPreferences {
     val prefs = applicationContext.pacheckSecurePreferencesStore.data.first()
     return StoredAppPreferences(
@@ -125,6 +142,7 @@ class EncryptedMobileSessionStorage(private val applicationContext: Context) {
       readNotificationIds = prefs[readNotificationIdsKey].orEmpty(),
       hasSeenScoutModeModal = prefs[seenModeModalScoutKey] ?: false,
       hasSeenRequesterModeModal = prefs[seenModeModalRequesterKey] ?: false,
+      fcmRegistrationToken = decryptSecretValue(prefs[encryptedFcmTokenKey], "fcm_registration_token"),
     )
   }
 

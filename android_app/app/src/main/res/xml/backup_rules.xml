@@ -2,5 +2,5 @@
 <full-backup-content>
     <exclude domain="sharedpref" path="pacheck_tink_keyset_storage.xml" />
     <exclude domain="file" path="datastore/pacheck_encrypted_session_store.preferences_pb" />
-    <exclude domain="cache" path="." />
+    <exclude domain="root" path="cache/" />
 </full-backup-content>

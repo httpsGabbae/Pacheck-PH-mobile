@@ -80,9 +80,9 @@ fun RewardsAndPassesWalletScreen(
 
     Text(
       text = if (activeMode == PaCheckAppMode.SCOUT) {
-        if (uiState.isTaglishLanguage) "Scout Rewards" else "Scout Rewards"
+        if (uiState.isTaglishLanguage) "Mga Gantimpala ng Scout" else "Scout Rewards"
       } else {
-        if (uiState.isTaglishLanguage) "Check Passes" else "Check Passes"
+        if (uiState.isTaglishLanguage) "Mga Check Pass" else "Check Passes"
       },
       style = MaterialTheme.typography.headlineSmall,
     )

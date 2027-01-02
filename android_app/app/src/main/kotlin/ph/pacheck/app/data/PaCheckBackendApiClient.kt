@@ -698,6 +698,31 @@ class PaCheckBackendApiClient(
     return true
   }
 
+  suspend fun registerMobilePushToken(fcmRegistrationToken: String) {
+    val trimmedToken = fcmRegistrationToken.trim()
+    if (trimmedToken.length < 20 || trimmedToken.length > 512) {
+      return
+    }
+    val body = buildJsonObject {
+      put("action", "register")
+      put("fcm_registration_token", trimmedToken)
+    }
+    executeJsonPost<JsonObject>("/api/register_mobile_push_token.php", body, requireAuth = true)
+  }
+
+  suspend fun clearMobilePushToken(fcmRegistrationToken: String? = null) {
+    val body = buildJsonObject {
+      put("action", "clear")
+      val trimmedToken = fcmRegistrationToken?.trim().orEmpty()
+      if (trimmedToken.isNotEmpty()) {
+        put("fcm_registration_token", trimmedToken)
+      }
+    }
+    runCatching {
+      executeJsonPost<JsonObject>("/api/register_mobile_push_token.php", body, requireAuth = true)
+    }
+  }
+
   private data class RawHttpResult(val statusCode: Int, val bodyText: String)
 
   private fun executeRawRequest(request: Request): RawHttpResult {

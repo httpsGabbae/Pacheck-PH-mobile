@@ -15,6 +15,8 @@ import com.google.android.gms.location.LocationResult
 import com.google.android.gms.location.LocationServices
 import com.google.android.gms.location.Priority
 import com.google.android.gms.tasks.CancellationTokenSource
+import com.google.firebase.FirebaseApp
+import com.google.firebase.messaging.FirebaseMessaging
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -288,6 +290,7 @@ class PaCheckAppStateStore(application: Application) : AndroidViewModel(applicat
       }
       if (storedTokens != null) {
         apiClient.setInMemoryTokens(storedTokens)
+        syncFirebasePushTokenIfAvailable()
         refreshWorkspaceData(isInitialBootstrap = true)
       } else {
         mutableUiState.update { it.copy(isBootstrapping = false, isAuthenticated = false) }
@@ -475,6 +478,7 @@ class PaCheckAppStateStore(application: Application) : AndroidViewModel(applicat
           )
         }
         persistPreferences()
+        syncFirebasePushTokenIfAvailable()
         refreshWorkspaceData(isInitialBootstrap = false)
       } catch (error: Exception) {
         mutableUiState.update { it.copy(isBusy = false, errorBannerMessage = error.message) }
@@ -532,6 +536,7 @@ class PaCheckAppStateStore(application: Application) : AndroidViewModel(applicat
           )
         }
         persistPreferences()
+        syncFirebasePushTokenIfAvailable()
         refreshWorkspaceData(isInitialBootstrap = false)
       } catch (error: Exception) {
         mutableUiState.update { it.copy(isBusy = false, errorBannerMessage = error.message) }
@@ -1992,11 +1997,31 @@ class PaCheckAppStateStore(application: Application) : AndroidViewModel(applicat
     }
   }
 
+  private fun syncFirebasePushTokenIfAvailable() {
+    val app = getApplication<Application>()
+    val hasFirebaseApp = runCatching { FirebaseApp.getApps(app).isNotEmpty() }.getOrDefault(false)
+    if (!hasFirebaseApp) return
+    runCatching {
+      FirebaseMessaging.getInstance().token.addOnSuccessListener { fcmToken ->
+        if (!isValidFcmRegistrationToken(fcmToken)) return@addOnSuccessListener
+        viewModelScope.launch {
+          sessionStorage.saveFcmRegistrationToken(fcmToken)
+          runCatching { apiClient.registerMobilePushToken(fcmToken) }
+        }
+      }
+    }
+  }
+
   fun deleteAccount(confirmationText: String, currentPassword: String) {
     viewModelScope.launch {
       mutableUiState.update { it.copy(isBusy = true, errorBannerMessage = null, statusBannerMessage = null) }
       try {
+        val storedFcmToken = sessionStorage.loadFcmRegistrationToken()
+        if (storedFcmToken.isNotEmpty()) {
+          apiClient.clearMobilePushToken(storedFcmToken)
+        }
         apiClient.deleteUserAccount(confirmationText, currentPassword)
+        sessionStorage.saveFcmRegistrationToken("")
         clearLocalSessionStateAndFiles(
           statusMessage = "Your account and personal data have been permanently deleted.",
         )
@@ -2009,7 +2034,12 @@ class PaCheckAppStateStore(application: Application) : AndroidViewModel(applicat
   fun signOut() {
     stopScoutDutyLoop()
     viewModelScope.launch {
+      val storedFcmToken = sessionStorage.loadFcmRegistrationToken()
+      if (storedFcmToken.isNotEmpty()) {
+        apiClient.clearMobilePushToken(storedFcmToken)
+      }
       apiClient.signOutMobileSession()
+      sessionStorage.saveFcmRegistrationToken("")
       clearLocalSessionStateAndFiles(statusMessage = "Signed out.")
     }
   }

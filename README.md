@@ -108,4 +108,19 @@ The Android app reads `-PPCPH_RELEASE_API_BASE_URL` at release build time (defau
   .\gradlew assembleRelease
   ```
 
-*(Requires JDK 17. See `PaCheck PH/docs/render_hosting_deployment_and_railway_cutover_guide.md` for full Render hosting and Phase 2 persistence details.)*
+*(Requires JDK 17. See `PaCheck PH/docs/render_hosting_deployment_and_railway_cutover_guide.md` for full Render hosting and Neon/R2 persistence details.)*
+
+### Signed Release Keystore & Background Push (FCM) Setup
+1. **Release Signing (never commit keystores or passwords):**
+   Pass your upload/beta keystore via Gradle properties or environment variables:
+   ```powershell
+   $env:PCPH_KEYSTORE_FILE = "C:\secure\pacheck-release.jks"
+   $env:PCPH_KEYSTORE_PASSWORD = "<store-password>"
+   $env:PCPH_KEY_ALIAS = "<key-alias>"
+   $env:PCPH_KEY_PASSWORD = "<key-password>"
+   .\gradlew assembleRelease -PPCPH_RELEASE_API_BASE_URL="https://<your-service>.onrender.com"
+   ```
+2. **Firebase Cloud Messaging (background nearby-check alerts):**
+   Drop your Firebase Console `google-services.json` (gitignored) into `android_app/app/google-services.json` before building. Without it, the app still builds cleanly and falls back to foreground polling alerts.
+3. **16 KB Memory Page Size Check:**
+   Verify packaged `arm64-v8a` / `x86_64` `.so` libraries match 16 KB `PT_LOAD` alignment via the script in `.github/workflows/android_ci.yml`.

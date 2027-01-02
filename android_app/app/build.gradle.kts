@@ -4,6 +4,10 @@ plugins {
   alias(libs.plugins.kotlin.serialization)
 }
 
+if (file("google-services.json").exists()) {
+  apply(plugin = "com.google.gms.google-services")
+}
+
 val debugApiBaseUrl: String =
   (project.findProperty("PCPH_DEBUG_API_BASE_URL") as? String)?.trim()?.takeIf { it.isNotEmpty() }
     ?: "http://10.0.2.2:8080"
@@ -19,6 +23,23 @@ val playIntegrityCloudProjectNumber: String =
 val licensedSatelliteTileUrlTemplate: String =
   (project.findProperty("PCPH_SATELLITE_TILE_URL_TEMPLATE") as? String)?.trim()
     ?: ""
+
+fun readBuildSecret(name: String): String =
+  ((project.findProperty(name) as? String) ?: System.getenv(name) ?: "").trim()
+
+val releaseKeystoreFilePath: String = readBuildSecret("PCPH_KEYSTORE_FILE")
+val releaseKeystorePassword: String = readBuildSecret("PCPH_KEYSTORE_PASSWORD")
+val releaseKeyAlias: String = readBuildSecret("PCPH_KEY_ALIAS")
+val releaseKeyPassword: String = readBuildSecret("PCPH_KEY_PASSWORD")
+val releaseKeystoreFile: File? = releaseKeystoreFilePath
+  .takeIf { it.isNotEmpty() }
+  ?.let { file(it) }
+  ?.takeIf { it.exists() }
+val hasCompleteReleaseSigningConfig: Boolean =
+  releaseKeystoreFile != null
+    && releaseKeystorePassword.isNotEmpty()
+    && releaseKeyAlias.isNotEmpty()
+    && releaseKeyPassword.isNotEmpty()
 
 android {
   namespace = "ph.pacheck.app"
@@ -36,6 +57,17 @@ android {
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
 
+  signingConfigs {
+    if (hasCompleteReleaseSigningConfig) {
+      create("release") {
+        storeFile = releaseKeystoreFile
+        storePassword = releaseKeystorePassword
+        keyAlias = releaseKeyAlias
+        keyPassword = releaseKeyPassword
+      }
+    }
+  }
+
   buildTypes {
     debug {
       buildConfigField("String", "API_BASE_URL", "\"$debugApiBaseUrl\"")
@@ -44,6 +76,9 @@ android {
     release {
       isMinifyEnabled = true
       isShrinkResources = true
+      if (hasCompleteReleaseSigningConfig) {
+        signingConfig = signingConfigs.getByName("release")
+      }
       buildConfigField("String", "API_BASE_URL", "\"$releaseApiBaseUrl\"")
       buildConfigField("Boolean", "IS_LOCAL_DEBUG_BUILD", "false")
       proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
@@ -123,6 +158,10 @@ dependencies {
   implementation(libs.play.services.auth.api.phone)
   implementation(libs.play.services.location)
   implementation(libs.play.integrity)
+
+  // Firebase Cloud Messaging (background nearby-check push alerts when google-services.json is configured)
+  implementation(platform(libs.firebase.bom))
+  implementation(libs.firebase.messaging)
 
   testImplementation(libs.junit)
   testImplementation(libs.kotlinx.coroutines.test)

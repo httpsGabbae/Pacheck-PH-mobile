@@ -29,6 +29,7 @@ import ph.pacheck.app.data.StreetCoverageAndTrendsResponse
 import ph.pacheck.app.data.UnlockFreshClipResponse
 import ph.pacheck.app.data.UserAccountSnapshot
 import ph.pacheck.app.data.extractSixDigitOtpFromSmsMessage
+import ph.pacheck.app.data.isValidFcmRegistrationToken
 import java.io.File
 
 class PaCheckPolicyAndDomainInvariantTest {
@@ -530,6 +531,19 @@ class PaCheckPolicyAndDomainInvariantTest {
     assertTrue(modalOverlaySource.contains("contentDescription = \"Close\""))
     assertTrue(modalOverlaySource.contains("BackHandler(enabled = true)"))
     assertFalse(modalOverlaySource.contains("Tap anywhere to skip"))
+  }
+
+  @Test
+  fun validatesFcmPushRegistrationTokensAndServiceDeclaration() {
+    assertFalse(isValidFcmRegistrationToken(null))
+    assertFalse(isValidFcmRegistrationToken(""))
+    assertFalse(isValidFcmRegistrationToken("too_short"))
+    assertTrue(isValidFcmRegistrationToken("fcm_sample_token_0123456789abcdef"))
+    assertFalse(isValidFcmRegistrationToken("a".repeat(513)))
+
+    val manifestText = locateAppFile("src/main/AndroidManifest.xml").readText()
+    assertTrue(manifestText.contains("android:name=\".data.PaCheckFirebaseMessagingService\""))
+    assertTrue(manifestText.contains("com.google.firebase.MESSAGING_EVENT"))
   }
 
   private fun locateAppFile(relativePath: String): File {
